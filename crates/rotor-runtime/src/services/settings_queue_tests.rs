@@ -436,12 +436,12 @@ fn locked_config_rolls_back_an_automatic_batch_and_allows_retry_after_unlock() {
             assert_eq!(saved["shortcut_search"], "Ctrl+Shift+X");
             assert_eq!(saved["fixture_text"], "自动保存 中文");
             assert_eq!(saved["fixture_unknown"], "保留旧值");
-            assert_eq!(services.settings(), saved);
+            assert_eq!(services.settings_snapshot(), saved);
             assert_eq!(
                 ConfigService::load_from(directory.path())
                     .unwrap()
                     .get_all(),
-                saved
+                *saved
             );
         } else {
             assert!(result.is_err());
