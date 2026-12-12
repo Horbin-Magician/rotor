@@ -36,6 +36,7 @@ pub(super) enum Recording {
     Action(String),
 }
 pub(super) struct ActionFields {
+    extra: rotor_runtime::quick::ActionExtensions,
     id: String,
     name: Entity<InputState>,
     shortcut: Entity<InputState>,
@@ -70,6 +71,7 @@ impl ActionFields {
             }),
         ];
         Self {
+            extra: action.extra,
             id: action.id,
             name,
             shortcut,
@@ -80,6 +82,7 @@ impl ActionFields {
     }
     fn value(&self, cx: &App) -> QuickAction {
         QuickAction {
+            extra: self.extra.clone(),
             id: self.id.clone(),
             name: self.name.read(cx).value().to_string(),
             shortcut: self.shortcut.read(cx).value().to_string(),
@@ -348,6 +351,7 @@ impl SettingsView {
             .as_millis();
         self.actions.push(ActionFields::new(
             QuickAction {
+                extra: Default::default(),
                 id: format!(
                     "action-{stamp}-{}",
                     NEXT_ACTION.fetch_add(1, Ordering::Relaxed)

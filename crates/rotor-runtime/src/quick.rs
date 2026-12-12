@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickAction {
+    #[serde(flatten)]
+    pub extra: ActionExtensions,
     pub id: String,
     pub name: String,
     pub shortcut: String,
@@ -14,6 +16,8 @@ pub struct QuickAction {
     #[serde(default = "default_enabled")]
     pub enabled: bool,
 }
+
+pub type ActionExtensions = std::collections::BTreeMap<String, serde_json::Value>;
 
 fn default_enabled() -> bool {
     true
@@ -181,8 +185,20 @@ mod tests {
             name: " Test ".into(),
             command: " echo test ".into(),
             shortcut: shortcut.into(),
+            extra: Default::default(),
             enabled,
         }
+    }
+
+    #[test]
+    fn normalization_preserves_unknown_action_fields() {
+        let raw = r#"[{"id":"a","name":"test","shortcut":"","command":"test","enabled":false,"future":{"flag":true}}]"#;
+        let mut config = rotor_common::Config::default();
+        config.insert("quick_actions".into(), raw.into());
+        let mut actions = actions_from_config(&config).unwrap();
+        actions[0].name = "edited".into();
+        let saved = serde_json::to_value(normalize_actions(actions).unwrap()).unwrap();
+        assert_eq!(saved[0]["future"]["flag"], true);
     }
 
     #[test]

@@ -40,6 +40,7 @@ mod tests {
     use super::*;
     fn action(id: &str) -> QuickAction {
         QuickAction {
+            extra: Default::default(),
             id: id.into(),
             name: id.into(),
             shortcut: String::new(),

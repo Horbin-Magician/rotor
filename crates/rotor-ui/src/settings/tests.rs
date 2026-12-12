@@ -115,6 +115,7 @@ fn settings_pages_render_with_windows_main_thread_stack() {
                     view.section = Section::Quick;
                     view.actions.push(super::actions::ActionFields::new(
                         rotor_runtime::QuickAction {
+                            extra: Default::default(),
                             id: "synthetic-action".into(),
                             name: "Synthetic".into(),
                             shortcut: "shift+control+KeyA".into(),
