@@ -2,40 +2,50 @@ use super::{choose_rectangle, prepare_capture, prepare_image};
 use image::RgbaImage;
 use rotor_canvas::ImageRect;
 use rotor_runtime::{CaptureBundle, MonitorConfig};
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+fn mask_fixture(
+    windows: Vec<(i32, ImageRect)>,
+    recorded: Rc<RefCell<Vec<super::MaskAction>>>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<super::MaskView>,
+) -> super::MaskView {
+    use super::*;
+    let capture = Arc::new(PreparedCapture {
+        monitor: MonitorConfig {
+            id: 1,
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 400,
+            scale_factor: 1.,
+        },
+        image: PreparedScreenshot::new(rotor_runtime::BgraCapture {
+            width: 400,
+            height: 400,
+            bytes: vec![0; 400 * 400 * 4],
+        })
+        .unwrap(),
+        windows,
+    });
+    MaskView::new(
+        7,
+        capture,
+        Rc::new(move |action, _, _| recorded.borrow_mut().push(action)),
+        Locale::English,
+        window,
+        cx,
+    )
+}
+
 #[gpui::test]
 fn long_capture_key_routes_selection_and_reset_restores_normal_mode(cx: &mut gpui::TestAppContext) {
     use super::*;
-    use std::cell::RefCell;
     cx.update(gpui_kit::component::init);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let recorded = actions.clone();
     let (view, cx) = cx.add_window_view(|window, cx| {
-        let capture = Arc::new(PreparedCapture {
-            monitor: MonitorConfig {
-                id: 1,
-                x: 0,
-                y: 0,
-                width: 400,
-                height: 400,
-                scale_factor: 1.,
-            },
-            image: PreparedScreenshot::new(rotor_runtime::BgraCapture {
-                width: 400,
-                height: 400,
-                bytes: vec![0; 400 * 400 * 4],
-            })
-            .unwrap(),
-            windows: vec![],
-        });
-        let view = MaskView::new(
-            7,
-            capture,
-            Rc::new(move |action, _, _| recorded.borrow_mut().push(action)),
-            Locale::English,
-            window,
-            cx,
-        );
+        let view = mask_fixture(vec![], recorded, window, cx);
         view.focus(window, cx);
         view
     });
@@ -120,38 +130,12 @@ fn long_capture_key_routes_selection_and_reset_restores_normal_mode(cx: &mut gpu
 #[gpui::test]
 fn drag_releases_cursor_even_when_no_selection_is_created(cx: &mut gpui::TestAppContext) {
     use super::*;
-    use std::cell::RefCell;
 
     cx.update(gpui_kit::component::init);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let recorded = actions.clone();
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let capture = Arc::new(PreparedCapture {
-            monitor: MonitorConfig {
-                id: 1,
-                x: 0,
-                y: 0,
-                width: 400,
-                height: 400,
-                scale_factor: 1.,
-            },
-            image: PreparedScreenshot::new(rotor_runtime::BgraCapture {
-                width: 400,
-                height: 400,
-                bytes: vec![0; 400 * 400 * 4],
-            })
-            .unwrap(),
-            windows: Vec::new(),
-        });
-        MaskView::new(
-            7,
-            capture,
-            Rc::new(move |action, _, _| recorded.borrow_mut().push(action)),
-            Locale::English,
-            window,
-            cx,
-        )
-    });
+    let (view, cx) =
+        cx.add_window_view(|window, cx| mask_fixture(Vec::new(), recorded, window, cx));
     cx.simulate_resize(size(px(400.), px(400.)));
     view.update(cx, |view, cx| {
         view.armed = true;
@@ -188,7 +172,6 @@ fn drag_releases_cursor_even_when_no_selection_is_created(cx: &mut gpui::TestApp
 #[gpui::test]
 fn thin_drags_keep_their_rectangle_and_degenerate_ones_fall_back(cx: &mut gpui::TestAppContext) {
     use super::*;
-    use std::cell::RefCell;
 
     cx.update(gpui_kit::component::init);
     let actions = Rc::new(RefCell::new(Vec::new()));
@@ -199,33 +182,8 @@ fn thin_drags_keep_their_rectangle_and_degenerate_ones_fall_back(cx: &mut gpui::
         width: 400,
         height: 400,
     };
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let capture = Arc::new(PreparedCapture {
-            monitor: MonitorConfig {
-                id: 1,
-                x: 0,
-                y: 0,
-                width: 400,
-                height: 400,
-                scale_factor: 1.,
-            },
-            image: PreparedScreenshot::new(rotor_runtime::BgraCapture {
-                width: 400,
-                height: 400,
-                bytes: vec![0; 400 * 400 * 4],
-            })
-            .unwrap(),
-            windows: vec![(0, full)],
-        });
-        MaskView::new(
-            7,
-            capture,
-            Rc::new(move |action, _, _| recorded.borrow_mut().push(action)),
-            Locale::English,
-            window,
-            cx,
-        )
-    });
+    let (view, cx) =
+        cx.add_window_view(|window, cx| mask_fixture(vec![(0, full)], recorded, window, cx));
     cx.simulate_resize(size(px(400.), px(400.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let chosen = |actions: &RefCell<Vec<MaskAction>>| {

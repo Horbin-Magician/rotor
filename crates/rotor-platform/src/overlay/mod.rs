@@ -148,39 +148,37 @@ pub fn fit_client_bounds(
 pub type ScreenRect = (i32, i32, u32, u32);
 
 // Rotor's capture accent (0x4ba3e3).
-const FRAME_COLOR: (u8, u8, u8) = (0x4b, 0xa3, 0xe3);
+pub const FRAME_COLOR: (u8, u8, u8) = (0x4b, 0xa3, 0xe3);
 
 /// A click-through outline drawn just outside a screen region while it is
 /// captured repeatedly. The outline never covers the region's own pixels, so
 /// it neither enters the capture nor intercepts input to the page beneath.
 /// Create and drop it on the UI thread; dropping it removes the outline.
-pub struct SelectionFrame(#[allow(dead_code)] native::SelectionFrame);
+pub struct SelectionFrame {
+    _native: native::SelectionFrame,
+}
 
 impl SelectionFrame {
-    /// `region` and `display` are physical pixels; sides that would fall
-    /// outside `display` are omitted rather than drawn on a neighboring display.
+    /// Selection coordinates are physical pixels relative to the capture monitor.
     pub fn show(
-        region: ScreenRect,
-        display: ScreenRect,
-        thickness: u32,
-        scale: f32,
-    ) -> Result<Self, String> {
-        Self::show_with_color(region, display, thickness, scale, FRAME_COLOR)
-    }
-
-    /// Show the outline using a custom RGB accent color (e.g. recording red).
-    pub fn show_with_color(
-        region: ScreenRect,
-        display: ScreenRect,
-        thickness: u32,
-        scale: f32,
+        monitor: &crate::monitor::MonitorConfig,
+        selection: (u32, u32, u32, u32),
         color: (u8, u8, u8),
     ) -> Result<Self, String> {
-        if !scale.is_finite() || scale <= 0. || thickness == 0 {
+        let scale = monitor.scale_factor;
+        let thickness = (2. * scale).round().max(1.) as u32;
+        if !scale.is_finite() || scale <= 0. {
             return Err("Invalid selection frame".into());
         }
-        native::SelectionFrame::show(&frame_strips(region, display, thickness), scale, color)
-            .map(Self)
+        let (dx, dy) = crate::monitor::pixel_origin_offset(monitor);
+        let (x, y) = (monitor.x + dx, monitor.y + dy);
+        let (left, top, width, height) = selection;
+        let region = (x + left as i32, y + top as i32, width, height);
+        let display = (x, y, monitor.width, monitor.height);
+        let strips = frame_strips(region, display, thickness);
+        Ok(Self {
+            _native: native::SelectionFrame::show(&strips, scale, color)?,
+        })
     }
 }
 

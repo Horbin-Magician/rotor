@@ -895,17 +895,7 @@ mod tests {
     fn text_confirmation_and_tool_switch_do_not_wait_for_rendering(cx: &mut gpui::TestAppContext) {
         use super::*;
         use gpui_kit::component::Root;
-        use std::sync::Mutex;
-        let profile = tempfile::tempdir().unwrap();
-        let (services, _events) = Services::new(
-            Arc::new(Mutex::new(
-                rotor_common::ConfigService::load_from(profile.path()).unwrap(),
-            )),
-            None,
-            rotor_runtime::ServiceOptions { index_files: false },
-        )
-        .unwrap();
-        let services = Arc::new(services);
+        let (_profile, services, _events) = crate::test_services(&[]);
         // Any accidental offscreen render would fail: editing must be independent.
         services.shutdown();
         cx.update(gpui_kit::component::init);
@@ -915,30 +905,8 @@ mod tests {
                 PinView::new(
                     services,
                     super::super::PinInit {
-                        image: crate::prepare_image(Arc::new(image::RgbaImage::new(400, 400)))
-                            .unwrap(),
-                        config: ShotterConfig {
-                            annotations: Vec::new(),
-                            monitor_pos: (0, 0),
-                            monitor_size: (400, 400),
-                            rect: (0, 0, 400, 400),
-                            image_rect: (0, 0, 400, 400),
-                            offset: (0, 0),
-                            zoom_factor: 100,
-                            mask_label: "ssmask-test".into(),
-                            minimized: false,
-                        },
-                        id: None,
-                        pending: None,
-                        error: None,
-                        content_scale: 1.,
                         position: Rc::new(|_| None),
-                        minimized: Rc::new(|_| None),
-                        activate: Rc::new(|_| Ok(())),
-                        snap_move: Rc::new(|_, bounds, _| bounds),
-                        bounds: Rc::new(|_, _| Ok(())),
-                        pointer: Rc::new(|_, _| Ok(())),
-                        cursor: Rc::new(|_| Some((0., 0.))),
+                        ..super::super::PinInit::fixture()
                     },
                     window,
                     cx,

@@ -29,3 +29,32 @@ pub use searcher::SearchView;
 pub use settings::{SettingsRecordingChanged, SettingsView, SettingsWindowDrag, settings_title};
 pub use translator::TranslatorView;
 pub use visual::{Palette, configure_theme, surface_palette};
+
+#[cfg(test)]
+fn test_services(
+    settings: &[(&str, &str)],
+) -> (
+    tempfile::TempDir,
+    std::sync::Arc<rotor_runtime::Services>,
+    async_channel::Receiver<rotor_runtime::RuntimeEvent>,
+) {
+    use std::sync::{Arc, Mutex};
+    let profile = tempfile::tempdir().unwrap();
+    let mut config = rotor_common::ConfigService::load_from(profile.path()).unwrap();
+    if !settings.is_empty() {
+        config
+            .set_many(
+                settings
+                    .iter()
+                    .map(|&(key, value)| (key.into(), value.into())),
+            )
+            .unwrap();
+    }
+    let (services, events) = rotor_runtime::Services::new(
+        Arc::new(Mutex::new(config)),
+        None,
+        rotor_runtime::ServiceOptions { index_files: false },
+    )
+    .unwrap();
+    (profile, Arc::new(services), events)
+}

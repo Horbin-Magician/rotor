@@ -169,7 +169,7 @@ impl ScreenRecordView {
         status: ScreenRecordStatus,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.phase, Phase::Recording | Phase::Paused) {
+        if !self.is_active_recording() {
             return;
         }
         self.elapsed_ms = elapsed_ms;
@@ -238,13 +238,13 @@ impl ScreenRecordView {
         cx.notify();
     }
 
-    pub fn is_active_recording(&self) -> bool {
+    fn is_active_recording(&self) -> bool {
         matches!(self.phase, Phase::Recording | Phase::Paused)
     }
 
     /// Stop from the panel, Enter, or pressing the global capture shortcut again.
     pub fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !matches!(self.phase, Phase::Recording | Phase::Paused) {
+        if !self.is_active_recording() {
             return false;
         }
         self.phase = Phase::Stopping;
@@ -395,31 +395,18 @@ impl ScreenRecordView {
             return;
         }
         match event.keystroke.key.as_str() {
-            "escape" => {
-                if self.confirm_discard {
-                    self.confirm_discard = false;
-                    cx.notify();
-                } else {
-                    self.request_close(window, cx);
-                }
+            "escape" | "enter" if self.confirm_discard => {
+                self.confirm_discard = false;
+                cx.notify();
             }
+            "escape" => self.request_close(window, cx),
+            "enter" if self.phase == Phase::Ready => self.request_export(self.format, window, cx),
             "enter" => {
-                if self.confirm_discard {
-                    self.confirm_discard = false;
-                    cx.notify();
-                } else if self.phase == Phase::Ready {
-                    self.request_export(self.format, window, cx);
-                } else if !self.stop(window, cx) {
+                if !self.stop(window, cx) {
                     return;
                 }
             }
-            "space" => {
-                if matches!(self.phase, Phase::Recording | Phase::Paused) {
-                    self.toggle_pause(window, cx);
-                } else {
-                    return;
-                }
-            }
+            "space" if self.is_active_recording() => self.toggle_pause(window, cx),
             _ => return,
         }
         cx.stop_propagation();

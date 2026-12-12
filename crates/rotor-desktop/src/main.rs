@@ -20,16 +20,14 @@ pub(crate) use shell::{
 
 use futures::future::{Either, select};
 use gpui_kit::*;
-use rotor_common::{ConfigService, ResourceLocator, file_path};
+use rotor_common::{ConfigService, ResourceLocator};
 use rotor_platform::single_instance::{Instance, InstanceGuard};
 use rotor_runtime::{ServiceOptions, Services};
 use shell::apply_theme;
 use std::{cell::Cell, collections::HashMap, error::Error, path::PathBuf, rc::Rc, sync::Arc};
 use system::{CommandBus, SystemServices};
 
-fn run() -> Result<(), Box<dyn Error>> {
-    logging::start_clock();
-    let args = cli::Arguments::from_env();
+fn run(args: &cli::Arguments) -> Result<(), Box<dyn Error>> {
     if args.is_build_info() {
         println!("{}", rotor_common::native_app::build_info_json());
         return Ok(());
@@ -59,16 +57,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         rotor_updater::handoff_error(std::path::Path::new(&path))
             .unwrap_or_else(|error| Some(format!("Cannot read update result: {error}")))
     });
-    let directory = cli::resolve_data_directory(
-        args.value("--data-dir")?
-            .map(std::ffi::OsString::from)
-            .or_else(|| std::env::var_os("ROTOR_DATA_DIR")),
-        std::env::home_dir(),
-        std::env::current_dir().ok(),
-    )?;
-    file_path::initialize_data_directory(directory.clone())?;
+    let directory = args.data_directory()?;
     if args.has("--check-config") {
-        let service = ConfigService::load_from(&directory)?;
+        let service = ConfigService::load_from(directory)?;
         println!(
             "Configuration loaded from {} ({} keys)",
             directory.display(),
@@ -77,22 +68,22 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let acquire = if args.has("--wait-for-instance") {
-        InstanceGuard::acquire_after_exit(&directory, std::time::Duration::from_secs(8))
+        InstanceGuard::acquire_after_exit(directory, std::time::Duration::from_secs(8))
     } else {
-        InstanceGuard::acquire(&directory)
+        InstanceGuard::acquire(directory)
     };
     let instance = match acquire? {
         Instance::Primary(guard) => guard,
         Instance::AlreadyRunning => return Ok(()),
     };
-    let _logging = match logging::initialize(&directory) {
+    let _logging = match logging::initialize(directory) {
         Ok(guard) => Some(guard),
         Err(error) => {
             eprintln!("Logging: {error}");
             None
         }
     };
-    let config = ConfigService::load_from(&directory)?;
+    let config = ConfigService::load_from(directory)?;
     logging::startup_mark("profile_initialized");
     let resources = match args.value("--resource-dir")? {
         Some(path) => ResourceLocator::from_root(std::path::Path::new(&path)),
@@ -103,7 +94,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     #[cfg(target_os = "windows")]
     if !args.has("--no-elevate") && !rotor_platform::desktop::is_elevated() {
         let forwarded = args.elevated_relaunch(
-            &directory,
+            directory,
             resources.as_ref().map(|resources| resources.root()),
         );
         match rotor_platform::desktop::launch_elevated(&std::env::current_exe()?, &forwarded) {
@@ -115,7 +106,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     let _instance = instance;
-    rotor_common::persistence::cleanup_profile_temporaries(&directory);
+    rotor_common::persistence::cleanup_profile_temporaries(directory);
     let (services, events) = Services::new(
         Arc::new(std::sync::Mutex::new(config)),
         resources,
@@ -285,20 +276,21 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 fn main() {
-    if let Err(error) = run() {
+    logging::start_clock();
+    let args = cli::Arguments::from_env();
+    if let Err(error) = run(&args) {
         eprintln!("Rotor: {error}");
         #[cfg(target_os = "windows")]
-        if cli::Arguments::from_env().has("--installation-check")
-            && let Some(profile) = file_path::get_userdata_path()
+        if args.has("--installation-check")
+            && let Ok(profile) = args.data_directory()
         {
-            let flags = cli::Arguments::from_env().runtime_flags();
-            match rotor_platform::desktop::rollback_failed_install(&profile, &flags) {
+            let flags = args.runtime_flags();
+            match rotor_platform::desktop::rollback_failed_install(profile, &flags) {
                 Ok(()) => std::process::exit(1),
                 Err(rollback) => eprintln!("Rollback could not start: {rollback}"),
             }
         }
-        let diagnostic = cli::Arguments::from_env().is_diagnostic();
-        if !diagnostic {
+        if !args.is_diagnostic() {
             rotor_platform::desktop::show_startup_error(&error.to_string());
         }
         std::process::exit(1);

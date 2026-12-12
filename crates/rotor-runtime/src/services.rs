@@ -237,7 +237,13 @@ impl Services {
         resources: Option<ResourceLocator>,
         options: ServiceOptions,
     ) -> Result<(Self, Receiver<RuntimeEvent>), String> {
-        let initial = Arc::new(lock(&config).get_all());
+        let (initial, data_directory) = {
+            let config = lock(&config);
+            (
+                Arc::new(config.get_all()),
+                config.data_directory().to_owned(),
+            )
+        };
         let startup_warning = crate::quick::actions_from_config(&initial).err();
         // Blocking budget: BACKGROUND_LIMIT general slots plus the long-lived
         // occupants that never take a slot: the serial OCR inference, the
@@ -253,10 +259,6 @@ impl Services {
         let capture_id = Latest::default();
         let capture_worker = CaptureWorker::new(events.clone(), capture_id.clone())?;
         let (settings, settings_receiver) = async_channel::bounded(SETTINGS_CAPACITY);
-        let data_directory = lock(&config)
-            .data_directory()
-            .ok_or("configuration data directory unavailable")?
-            .to_path_buf();
         let pins = PinService::new(&runtime, data_directory.clone(), events.clone());
         let published_config = Arc::new(Mutex::new(initial));
         let coordinate_shortcuts = Arc::new(AtomicBool::new(false));

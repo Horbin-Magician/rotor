@@ -22,11 +22,13 @@ mod usn;
 /// so a cancelled worker cannot advance the next accepted request's position.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchCursor {
-    pub rank: i16,
+    tier: u8,
+    rank: i8,
     pub id: u64,
     pub name: String,
 }
 
+#[derive(Default)]
 pub struct SearchPage {
     pub promoted: Vec<SearchResultItem>,
     pub items: Vec<SearchResultItem>,
@@ -43,8 +45,19 @@ pub struct SearchResultItem {
     pub alias: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+fn search_rank(tier: u8, rank: i8) -> i16 {
+    i16::from(tier) * 128 + i16::from(rank)
+}
 
+fn sort_promoted(items: &mut [SearchResultItem]) {
+    items.sort_by(|a, b| {
+        b.rank
+            .cmp(&a.rank)
+            .then_with(|| a.file_path.cmp(&b.file_path))
+    });
+}
+
+#[derive(Clone, Debug)]
 pub struct VolumeIndexStatus {
     pub name: String,
     pub indexed: bool,

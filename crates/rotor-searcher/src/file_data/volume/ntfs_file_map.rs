@@ -75,19 +75,14 @@ impl FileMap {
         self.main_map.insert(key, file);
     }
 
-    // remove item
     pub fn remove(&mut self, index: &u64) {
-        if self.rank_map.contains_key(index) {
-            let file_key = FileKey {
-                rank: self.rank_map[index],
+        if let Some(rank) = self.rank_map.remove(index) {
+            self.main_map.remove(&FileKey {
+                rank,
                 index: *index,
-            };
-            self.main_map.remove(&file_key);
-            self.rank_map.remove(index);
+            });
         }
     }
-
-    // search for files by query
 
     pub fn promoted(
         &self,
@@ -134,15 +129,11 @@ impl FileMap {
                 path,
                 file_path,
                 file_name: file.file_name.to_string(),
-                rank: i16::from(tier) * 128 + i16::from(file.rank) + bonus,
+                rank: super::search_rank(tier, file.rank) + bonus,
                 alias,
             });
         }
-        result.sort_by(|a, b| {
-            b.rank
-                .cmp(&a.rank)
-                .then_with(|| a.file_path.cmp(&b.file_path))
-        });
+        super::sort_promoted(&mut result);
         Some(result)
     }
 
@@ -155,27 +146,24 @@ impl FileMap {
         excluded_dirs: &ExcludedDirs,
     ) -> Option<SearchPage> {
         let mut query = SearchQuery::new(query);
-        let mut result = Vec::new();
-        let mut next_cursor = cursor.cloned();
+        let mut page = SearchPage {
+            cursor: cursor.cloned(),
+            ..Default::default()
+        };
         // Scope both positive and negative directory matches to this immutable search.
         let mut last_parent = None;
         let mut matched_directory = None;
         // Resume within a path tier, ordered by the existing static rank.
         // Every tier spans the full index; buffering remains bounded by batch.
-        for tier in (0..=cursor.map_or(query.max_path_tier(), |c| (c.rank / 128) as u8)).rev() {
-            let bound = cursor
-                .filter(|c| c.rank / 128 == i16::from(tier))
-                .map(|c| FileKey {
-                    rank: (c.rank % 128) as i8,
-                    index: c.id,
-                });
+        for tier in (0..=cursor.map_or(query.max_path_tier(), |c| c.tier)).rev() {
+            let bound = cursor.filter(|c| c.tier == tier).map(|c| FileKey {
+                rank: c.rank,
+                index: c.id,
+            });
             let range = (Unbounded, bound.as_ref().map_or(Unbounded, Excluded));
             for (key, file) in self.main_map.range::<FileKey, _>(range).rev() {
                 if cancel.load(Ordering::Relaxed) {
                     return None;
-                }
-                if !query.may_match(file.filter) {
-                    continue;
                 }
                 if query
                     .match_name(
@@ -205,38 +193,27 @@ impl FileMap {
                 if excluded_dirs.is_excluded_path(std::path::Path::new(&full_path)) {
                     continue;
                 }
-                let rank = i16::from(tier) * 128 + i16::from(file.rank);
-                next_cursor = Some(SearchCursor {
-                    rank,
+                let rank = super::search_rank(tier, file.rank);
+                page.cursor = Some(SearchCursor {
+                    tier,
+                    rank: file.rank,
                     id: key.index,
                     name: String::new(),
                 });
-                result.push(SearchResultItem {
+                page.items.push(SearchResultItem {
                     path: path.clone(),
                     file_path: full_path,
                     file_name: file.file_name.to_string(),
                     rank,
                     alias: None,
                 });
-                if result.len() >= usize::from(batch.max(1)) {
-                    return Some(SearchPage {
-                        promoted: Vec::new(),
-                        items: result,
-                        cursor: next_cursor,
-                        exhausted: false,
-                    });
+                if page.items.len() >= usize::from(batch.max(1)) {
+                    return Some(page);
                 }
             }
         }
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        Some(SearchPage {
-            promoted: Vec::new(),
-            items: result,
-            cursor: next_cursor,
-            exhausted: true,
-        })
+        page.exhausted = true;
+        (!cancel.load(Ordering::Relaxed)).then_some(page)
     }
 
     pub fn save(&self, path: &str) -> io::Result<()> {

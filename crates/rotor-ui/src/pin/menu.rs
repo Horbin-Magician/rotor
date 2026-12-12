@@ -215,52 +215,11 @@ mod tests {
     ) {
         use super::super::{PinInit, PinView};
         use gpui_kit::*;
-        use std::{
-            rc::Rc,
-            sync::{Arc, Mutex},
-        };
-        let profile = tempfile::tempdir().unwrap();
-        let (services, _events) = rotor_runtime::Services::new(
-            Arc::new(Mutex::new(
-                rotor_common::ConfigService::load_from(profile.path()).unwrap(),
-            )),
-            None,
-            rotor_runtime::ServiceOptions { index_files: false },
-        )
-        .unwrap();
+        let (_profile, services, _events) = crate::test_services(&[]);
         cx.update(gpui_kit::component::init);
         let (pin, cx) = cx.add_window_view(|window, cx| {
             window.resize(size(px(400.), px(400.)));
-            PinView::new(
-                Arc::new(services),
-                PinInit {
-                    image: crate::prepare_image(Arc::new(image::RgbaImage::new(400, 400))).unwrap(),
-                    config: rotor_runtime::ShotterConfig {
-                        annotations: Vec::new(),
-                        monitor_pos: (0, 0),
-                        monitor_size: (400, 400),
-                        rect: (0, 0, 400, 400),
-                        image_rect: (0, 0, 400, 400),
-                        offset: (0, 0),
-                        zoom_factor: 100,
-                        mask_label: "synthetic".into(),
-                        minimized: false,
-                    },
-                    id: None,
-                    pending: None,
-                    error: None,
-                    content_scale: 1.,
-                    position: Rc::new(|_| Some((0, 0))),
-                    minimized: Rc::new(|_| None),
-                    activate: Rc::new(|_| Ok(())),
-                    snap_move: Rc::new(|_, bounds, _| bounds),
-                    bounds: Rc::new(|_, _| Ok(())),
-                    pointer: Rc::new(|_, _| Ok(())),
-                    cursor: Rc::new(|_| Some((0., 0.))),
-                },
-                window,
-                cx,
-            )
+            PinView::new(services, PinInit::fixture(), window, cx)
         });
 
         cx.simulate_resize(size(px(400.), px(400.)));

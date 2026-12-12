@@ -7,7 +7,7 @@ use gpui_kit::{
     component::{Root, Theme, ThemeMode},
     *,
 };
-use rotor_common::{ConfigService, ResourceLocator, file_path};
+use rotor_common::{ConfigService, ResourceLocator};
 use rotor_runtime::{ServiceOptions, Services};
 use std::sync::{Arc, Mutex};
 
@@ -28,7 +28,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let profile = tempfile::Builder::new()
         .prefix("rotor-ui-gallery-")
         .tempdir()?;
-    file_path::initialize_data_directory(profile.path().to_path_buf())?;
     let mut config = ConfigService::load_from(profile.path())?;
     config.set_many([
         ("language".into(), "1".into()),

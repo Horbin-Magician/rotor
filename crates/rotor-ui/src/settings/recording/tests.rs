@@ -2,14 +2,8 @@ use super::{Recording, Section, SettingsView};
 use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use gpui_kit::component::Root;
 use rotor_common::{Config, ConfigService};
-use rotor_runtime::{
-    ServiceOptions, Services,
-    shortcuts::{DOUBLE_TAP_WINDOW, SEQUENCE_WINDOW, Shortcut},
-};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use rotor_runtime::shortcuts::{DOUBLE_TAP_WINDOW, SEQUENCE_WINDOW, Shortcut};
+use std::time::Duration;
 
 struct RecorderWindow<'a> {
     view: Entity<SettingsView>,
@@ -46,15 +40,7 @@ impl RecorderWindow<'_> {
 }
 
 fn record(run: impl FnOnce(&mut RecorderWindow<'_>)) -> Config {
-    let profile = tempfile::tempdir().unwrap();
-    let config = ConfigService::load_from(profile.path()).unwrap();
-    let (services, _events) = Services::new(
-        Arc::new(Mutex::new(config)),
-        None,
-        ServiceOptions { index_files: false },
-    )
-    .unwrap();
-    let services = Arc::new(services);
+    let (profile, services, _events) = crate::test_services(&[]);
     let mut app = TestAppContext::single();
     app.update(gpui_kit::component::init);
     let mut settings = None;

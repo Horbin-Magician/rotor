@@ -440,15 +440,11 @@ impl FileMap {
                 path,
                 file_path,
                 file_name: file.file_name.to_string(),
-                rank: i16::from(tier) * 128 + i16::from(file.rank) + bonus,
+                rank: super::search_rank(tier, file.rank) + bonus,
                 alias,
             });
         }
-        result.sort_by(|a, b| {
-            b.rank
-                .cmp(&a.rank)
-                .then_with(|| a.file_path.cmp(&b.file_path))
-        });
+        super::sort_promoted(&mut result);
         Some(result)
     }
 
@@ -460,21 +456,21 @@ impl FileMap {
         cancel: &AtomicBool,
     ) -> Option<SearchPage> {
         let mut query = SearchQuery::new(query);
-        let mut result = Vec::new();
-        let mut next_cursor = cursor.cloned();
+        let mut page = SearchPage {
+            cursor: cursor.cloned(),
+            ..Default::default()
+        };
         // Resume within a path tier, ordered by the existing static rank.
         // Every tier spans the full index; buffering remains bounded by batch.
-        for tier in (0..=cursor.map_or(query.max_path_tier(), |c| (c.rank / 128) as u8)).rev() {
-            let bound = cursor
-                .filter(|c| c.rank / 128 == i16::from(tier))
-                .map(|c| FileView {
-                    rank: (c.rank % 128) as i8,
-                    parent_id: c.id as DirId,
-                    file_name: c.name.clone().into_boxed_str(),
-                    filter: 0,
-                    aliases: None,
-                    search_aliases: None,
-                });
+        for tier in (0..=cursor.map_or(query.max_path_tier(), |c| c.tier)).rev() {
+            let bound = cursor.filter(|c| c.tier == tier).map(|c| FileView {
+                rank: c.rank,
+                parent_id: c.id as DirId,
+                file_name: c.name.clone().into_boxed_str(),
+                filter: 0,
+                aliases: None,
+                search_aliases: None,
+            });
             let range = (Unbounded, bound.as_ref().map_or(Unbounded, Excluded));
             for file in self.main_set.range::<FileView, _>(range).rev() {
                 if cancel.load(Ordering::Relaxed) {
@@ -495,38 +491,27 @@ impl FileMap {
                 if query.matched_path_tier(&path) != Some(tier) {
                     continue;
                 }
-                let rank = i16::from(tier) * 128 + i16::from(file.rank);
-                next_cursor = Some(SearchCursor {
-                    rank,
+                let rank = super::search_rank(tier, file.rank);
+                page.cursor = Some(SearchCursor {
+                    tier,
+                    rank: file.rank,
                     id: file.parent_id as u64,
                     name: file.file_name.to_string(),
                 });
-                result.push(SearchResultItem {
+                page.items.push(SearchResultItem {
                     path,
                     file_path,
                     file_name: file.file_name.to_string(),
                     rank,
                     alias,
                 });
-                if result.len() >= usize::from(batch.max(1)) {
-                    return Some(SearchPage {
-                        promoted: Vec::new(),
-                        items: result,
-                        cursor: next_cursor,
-                        exhausted: false,
-                    });
+                if page.items.len() >= usize::from(batch.max(1)) {
+                    return Some(page);
                 }
             }
         }
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        Some(SearchPage {
-            promoted: Vec::new(),
-            items: result,
-            cursor: next_cursor,
-            exhausted: true,
-        })
+        page.exhausted = true;
+        (!cancel.load(Ordering::Relaxed)).then_some(page)
     }
 
     fn result_paths(&self, parent_id: DirId, file_name: &str) -> Option<(String, String)> {

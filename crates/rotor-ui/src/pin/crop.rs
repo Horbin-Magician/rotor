@@ -445,25 +445,13 @@ mod tests {
         AppContext, Context, IntoElement, Pixels, Render, Size, Subscription, Window, div, point,
         px, size,
     };
-    use std::{
-        cell::Cell,
-        rc::Rc,
-        sync::{Arc, Mutex},
-    };
+    use std::{cell::Cell, rc::Rc};
 
     #[gpui::test]
     fn crop_drag_coalesces_frames_and_flushes_or_discards_pending_updates(
         cx: &mut gpui::TestAppContext,
     ) {
-        let profile = tempfile::tempdir().unwrap();
-        let (services, _events) = rotor_runtime::Services::new(
-            Arc::new(Mutex::new(
-                rotor_common::ConfigService::load_from(profile.path()).unwrap(),
-            )),
-            None,
-            rotor_runtime::ServiceOptions { index_files: false },
-        )
-        .unwrap();
+        let (_profile, services, _events) = crate::test_services(&[]);
         let native = Rc::new(Cell::new(super::PinBounds {
             x: 0,
             y: 0,
@@ -480,28 +468,10 @@ mod tests {
             let read_cursor = cursor.clone();
             pin = Some(cx.new(|cx| {
                 super::PinView::new(
-                    Arc::new(services),
+                    services,
                     super::super::PinInit {
-                        image: crate::prepare_image(Arc::new(image::RgbaImage::new(400, 400)))
-                            .unwrap(),
-                        config: rotor_runtime::ShotterConfig {
-                            annotations: Vec::new(),
-                            monitor_pos: (0, 0),
-                            monitor_size: (400, 400),
-                            rect: (0, 0, 400, 400),
-                            image_rect: (0, 0, 400, 400),
-                            offset: (0, 0),
-                            zoom_factor: 100,
-                            mask_label: "ssmask-1".into(),
-                            minimized: false,
-                        },
-                        id: None,
-                        pending: None,
-                        error: None,
                         content_scale: 2.,
                         position: Rc::new(move |_| Some((read.get().x, read.get().y))),
-                        minimized: Rc::new(|_| None),
-                        activate: Rc::new(|_| Ok(())),
                         snap_move: Rc::new(|_, mut bounds, _| {
                             if (bounds.y - 50).abs() <= 10 {
                                 bounds.y = 50;
@@ -513,8 +483,8 @@ mod tests {
                             calls.set(calls.get() + 1);
                             Ok(())
                         }),
-                        pointer: Rc::new(|_, _| Ok(())),
                         cursor: Rc::new(move |_| Some(read_cursor.get())),
+                        ..super::super::PinInit::fixture()
                     },
                     window,
                     cx,

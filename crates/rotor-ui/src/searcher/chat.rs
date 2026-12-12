@@ -271,23 +271,11 @@ mod tests {
     use super::SearchView;
     use gpui_kit::component::Root;
     use gpui_kit::{AppContext, TestAppContext};
-    use rotor_common::ConfigService;
-    use rotor_runtime::{OperationId, RuntimeEvent, Services, TranslateStreamEvent};
-    use rotor_runtime::{QueryId, SearchBatch, ServiceOptions};
-    use std::sync::Arc;
-    use std::sync::Mutex;
+    use rotor_runtime::{OperationId, QueryId, RuntimeEvent, SearchBatch, TranslateStreamEvent};
 
     #[gpui::test]
     fn keyboard_modes_empty_results_and_stale_replies(cx: &mut TestAppContext) {
-        let directory = tempfile::tempdir().unwrap();
-        let config = ConfigService::load_from(directory.path()).unwrap();
-        let (services, _events) = Services::new(
-            Arc::new(Mutex::new(config)),
-            None,
-            ServiceOptions { index_files: false },
-        )
-        .unwrap();
-        let services = Arc::new(services);
+        let (_profile, services, _events) = crate::test_services(&[]);
         cx.update(gpui_kit::component::init);
         let mut view = None;
         let (_, cx) = cx.add_window_view(|window, cx| {

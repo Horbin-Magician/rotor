@@ -772,58 +772,55 @@ mod shortcut_tests {
 }
 
 #[cfg(test)]
+impl PinInit {
+    fn fixture() -> Self {
+        Self::with_image(Arc::new(image::RgbaImage::new(400, 400)))
+    }
+
+    fn with_image(image: Arc<image::RgbaImage>) -> Self {
+        let (width, height) = image.dimensions();
+        Self {
+            image: crate::prepare_image(image).unwrap(),
+            config: ShotterConfig {
+                annotations: Vec::new(),
+                monitor_pos: (0, 0),
+                monitor_size: (width, height),
+                rect: (0, 0, width, height),
+                image_rect: (0, 0, width, height),
+                offset: (0, 0),
+                zoom_factor: 100,
+                mask_label: "synthetic".into(),
+                minimized: false,
+            },
+            id: None,
+            pending: None,
+            error: None,
+            content_scale: 1.,
+            position: Rc::new(|_| Some((0, 0))),
+            minimized: Rc::new(|_| None),
+            activate: Rc::new(|_| Ok(())),
+            snap_move: Rc::new(|_, bounds, _| bounds),
+            bounds: Rc::new(|_, _| Ok(())),
+            pointer: Rc::new(|_, _| Ok(())),
+            cursor: Rc::new(|_| Some((0., 0.))),
+        }
+    }
+}
+
+#[cfg(test)]
 mod mode_tests {
     use super::{Mode, PinInit, PinView, annotation::Tool};
     use gpui_kit::{TestAppContext, point, px, size};
-    use rotor_runtime::{Services, ShotterConfig};
-    use std::{rc::Rc, sync::Arc};
 
     #[gpui::test]
     fn interaction_modes_are_exclusive_and_transitions_end_the_previous_one(
         cx: &mut TestAppContext,
     ) {
-        let profile = tempfile::tempdir().unwrap();
-        let (services, _events) = Services::new(
-            Arc::new(std::sync::Mutex::new(
-                rotor_common::ConfigService::load_from(profile.path()).unwrap(),
-            )),
-            None,
-            rotor_runtime::ServiceOptions { index_files: false },
-        )
-        .unwrap();
+        let (_profile, services, _events) = crate::test_services(&[]);
         cx.update(gpui_kit::component::init);
         let (pin, cx) = cx.add_window_view(|window, cx| {
             window.resize(size(px(400.), px(400.)));
-            PinView::new(
-                Arc::new(services),
-                PinInit {
-                    image: crate::prepare_image(Arc::new(image::RgbaImage::new(400, 400))).unwrap(),
-                    config: ShotterConfig {
-                        annotations: Vec::new(),
-                        monitor_pos: (0, 0),
-                        monitor_size: (400, 400),
-                        rect: (0, 0, 400, 400),
-                        image_rect: (0, 0, 400, 400),
-                        offset: (0, 0),
-                        zoom_factor: 100,
-                        mask_label: "synthetic".into(),
-                        minimized: false,
-                    },
-                    id: None,
-                    pending: None,
-                    error: None,
-                    position: Rc::new(|_| Some((0, 0))),
-                    minimized: Rc::new(|_| None),
-                    activate: Rc::new(|_| Ok(())),
-                    content_scale: 1.,
-                    snap_move: Rc::new(|_, bounds, _| bounds),
-                    bounds: Rc::new(|_, _| Ok(())),
-                    pointer: Rc::new(|_, _| Ok(())),
-                    cursor: Rc::new(|_| Some((0., 0.))),
-                },
-                window,
-                cx,
-            )
+            PinView::new(services, PinInit::fixture(), window, cx)
         });
         cx.update(|window, cx| {
             pin.update(cx, |pin, cx| {
@@ -883,54 +880,24 @@ mod mode_tests {
 mod creation_tests {
     use super::{Mode, PinInit, PinView, ocr::OcrSession};
     use gpui_kit::{TestAppContext, px, size};
-    use rotor_runtime::{OperationId, PinEvent, RuntimeEvent, Services, ShotterConfig};
+    use rotor_runtime::{OperationId, PinEvent, RuntimeEvent};
     use std::{rc::Rc, sync::Arc};
 
     #[gpui::test]
     fn pending_pin_renders_and_failed_creation_keeps_exportable_pixels(cx: &mut TestAppContext) {
-        let profile = tempfile::tempdir().unwrap();
-        let (services, _events) = Services::new(
-            Arc::new(std::sync::Mutex::new(
-                rotor_common::ConfigService::load_from(profile.path()).unwrap(),
-            )),
-            None,
-            rotor_runtime::ServiceOptions { index_files: false },
-        )
-        .unwrap();
+        let (_profile, services, _events) = crate::test_services(&[]);
         cx.update(gpui_kit::component::init);
         let (pin, cx) = cx.add_window_view(|window, cx| {
             window.resize(size(px(100.), px(80.)));
             PinView::new(
-                Arc::new(services),
+                services,
                 PinInit {
-                    image: crate::prepare_image(Arc::new(image::RgbaImage::from_pixel(
+                    pending: Some(OperationId(9)),
+                    ..PinInit::with_image(Arc::new(image::RgbaImage::from_pixel(
                         100,
                         80,
                         image::Rgba([20, 40, 60, 128]),
                     )))
-                    .unwrap(),
-                    config: ShotterConfig {
-                        annotations: Vec::new(),
-                        monitor_pos: (0, 0),
-                        monitor_size: (100, 80),
-                        rect: (0, 0, 100, 80),
-                        image_rect: (0, 0, 100, 80),
-                        offset: (0, 0),
-                        zoom_factor: 100,
-                        mask_label: "synthetic".into(),
-                        minimized: false,
-                    },
-                    id: None,
-                    pending: Some(OperationId(9)),
-                    error: None,
-                    position: Rc::new(|_| Some((0, 0))),
-                    minimized: Rc::new(|_| None),
-                    activate: Rc::new(|_| Ok(())),
-                    content_scale: 1.,
-                    snap_move: Rc::new(|_, bounds, _| bounds),
-                    bounds: Rc::new(|_, _| Ok(())),
-                    pointer: Rc::new(|_, _| Ok(())),
-                    cursor: Rc::new(|_| Some((0., 0.))),
                 },
                 window,
                 cx,
@@ -1005,49 +972,21 @@ mod creation_tests {
     fn created_pin_persists_the_placement_accepted_while_pending(cx: &mut TestAppContext) {
         use rotor_runtime::StoredPin;
         use std::cell::Cell;
-        let profile = tempfile::tempdir().unwrap();
-        let (services, _events) = Services::new(
-            Arc::new(std::sync::Mutex::new(
-                rotor_common::ConfigService::load_from(profile.path()).unwrap(),
-            )),
-            None,
-            rotor_runtime::ServiceOptions { index_files: false },
-        )
-        .unwrap();
+        let (_profile, services, _events) = crate::test_services(&[]);
         cx.update(gpui_kit::component::init);
         let placement = Rc::new(Cell::new((0, 0)));
         let position = placement.clone();
         let image = Arc::new(image::RgbaImage::new(100, 80));
-        let config = ShotterConfig {
-            annotations: Vec::new(),
-            monitor_pos: (0, 0),
-            monitor_size: (100, 80),
-            rect: (0, 0, 100, 80),
-            image_rect: (0, 0, 100, 80),
-            offset: (0, 0),
-            zoom_factor: 100,
-            mask_label: "synthetic".into(),
-            minimized: false,
-        };
-        let stored = config.clone();
+        let init = PinInit::with_image(image.clone());
+        let stored = init.config.clone();
         let (pin, cx) = cx.add_window_view(|window, cx| {
             window.resize(size(px(100.), px(80.)));
             PinView::new(
-                Arc::new(services),
+                services,
                 PinInit {
-                    image: crate::prepare_image(image.clone()).unwrap(),
-                    config,
-                    id: None,
                     pending: Some(OperationId(9)),
-                    error: None,
                     position: Rc::new(move |_| Some(position.get())),
-                    minimized: Rc::new(|_| None),
-                    activate: Rc::new(|_| Ok(())),
-                    content_scale: 1.,
-                    snap_move: Rc::new(|_, bounds, _| bounds),
-                    bounds: Rc::new(|_, _| Ok(())),
-                    pointer: Rc::new(|_, _| Ok(())),
-                    cursor: Rc::new(|_| Some((0., 0.))),
+                    ..init
                 },
                 window,
                 cx,

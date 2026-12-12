@@ -537,23 +537,7 @@ impl Render for TranslatorView {
 mod tests {
     use super::TranslatorView;
     use gpui_kit::TestAppContext;
-    use rotor_runtime::{
-        OperationId, RuntimeEvent, ServiceOptions, Services, TranslateResult, TranslateStreamEvent,
-    };
-    use std::sync::{Arc, Mutex};
-
-    fn services() -> (Arc<Services>, tempfile::TempDir) {
-        let profile = tempfile::tempdir().unwrap();
-        let config = rotor_common::ConfigService::load_from(profile.path()).unwrap();
-        let (services, _events) = Services::new(
-            Arc::new(Mutex::new(config)),
-            None,
-            ServiceOptions { index_files: false },
-        )
-        .unwrap();
-        (Arc::new(services), profile)
-    }
-
+    use rotor_runtime::{OperationId, RuntimeEvent, TranslateResult, TranslateStreamEvent};
     fn delta(id: OperationId, content: &str) -> RuntimeEvent {
         RuntimeEvent::Translation {
             id,
@@ -577,7 +561,7 @@ mod tests {
 
     #[gpui::test]
     fn streamed_text_accumulates_only_for_the_active_request(cx: &mut TestAppContext) {
-        let (services, _profile) = services();
+        let (_profile, services, _events) = crate::test_services(&[("translator_engine", "ai")]);
         cx.update(gpui_kit::component::init);
         let (view, cx) = cx.add_window_view(|window, cx| TranslatorView::new(services, window, cx));
         let first = view.update_in(cx, |view, window, cx| {
@@ -631,7 +615,7 @@ mod tests {
 
     #[gpui::test]
     fn failures_keep_partial_text_and_begin_input_resets(cx: &mut TestAppContext) {
-        let (services, _profile) = services();
+        let (_profile, services, _events) = crate::test_services(&[("translator_engine", "ai")]);
         cx.update(gpui_kit::component::init);
         let (view, cx) = cx.add_window_view(|window, cx| TranslatorView::new(services, window, cx));
         let id = view.update_in(cx, |view, window, cx| {

@@ -117,6 +117,37 @@ fn mark(session: u64, stage: &str, cx: &App) {
     }
 }
 
+fn capture_display(id: u32, cx: &App) -> Result<Rc<dyn PlatformDisplay>, String> {
+    cx.displays()
+        .into_iter()
+        .find(|display| u64::from(display.id()) as u32 == id)
+        .ok_or_else(|| "Captured display is no longer available".into())
+}
+
+#[cfg(target_os = "windows")]
+fn fit_panel(
+    handle: AnyWindowHandle,
+    monitor: &rotor_runtime::MonitorConfig,
+    origin: (f32, f32),
+    dimensions: (f32, f32),
+    cx: &mut App,
+) -> Result<(), String> {
+    let scale = monitor.scale_factor;
+    handle
+        .update(cx, |_, window, cx| {
+            rotor_platform::overlay::fit_client_bounds(
+                HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?,
+                monitor.x + (origin.0 * scale).round() as i32,
+                monitor.y + (origin.1 * scale).round() as i32,
+                (dimensions.0 * scale).round() as u32,
+                (dimensions.1 * scale).round() as u32,
+            )?;
+            window.bounds_changed(cx);
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?
+}
+
 fn create_mask_window(
     session: u64,
     monitor: &rotor_runtime::MonitorConfig,
@@ -126,11 +157,7 @@ fn create_mask_window(
         session,
         monitor: monitor.id,
     };
-    let display = cx
-        .displays()
-        .into_iter()
-        .find(|display| u64::from(display.id()) as u32 == monitor.id)
-        .ok_or("Captured display is no longer available")?;
+    let display = capture_display(monitor.id, cx)?;
     let locale = cx.global::<ShellState>().config.locale();
     let frame = PreparedCapture::placeholder(monitor.clone());
     let handle = cx

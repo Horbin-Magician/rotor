@@ -51,20 +51,16 @@ impl SettingsView {
         options: &'static [(&'static str, &'static str, &'static str)],
         cx: &mut Context<Self>,
     ) -> Div {
-        let current = self.config.get(key).map(String::as_str).unwrap_or("0");
-        let current = if key == "translator_engine" && matches!(current, "deepseek" | "custom") {
-            "ai"
-        } else {
-            current
-        };
-        let selected = options
-            .iter()
-            .find(|option| option.0 == current)
-            .unwrap_or(&options[0]);
+        let current = self.config.text(key);
+        let selected = options.iter().find(|option| option.0 == current);
+        let selection = selected.map_or_else(
+            || self.t("请选择", "Choose…"),
+            |option| self.t(option.1, option.2),
+        );
         let view = cx.entity().downgrade();
         let items: Vec<_> = options
             .iter()
-            .map(|&(value, zh, en)| (value, self.t(zh, en), value == selected.0))
+            .map(|&(value, zh, en)| (value, self.t(zh, en), value == current))
             .collect();
         appearance::control_row(
             self.t(label.0, label.1),
@@ -78,15 +74,7 @@ impl SettingsView {
                         .items_center()
                         .justify_between()
                         .w_full()
-                        .child(
-                            if key == "translator_engine"
-                                && self.config.get(key).is_some_and(|value| value == "custom")
-                            {
-                                self.t("自定义（旧配置）", "Custom (legacy configuration)")
-                            } else {
-                                self.t(selected.1, selected.2)
-                            },
-                        )
+                        .child(selection)
                         .child(Icon::new(IconName::ChevronDown).size(px(14.))),
                 )
                 .disabled(self.controls_locked())

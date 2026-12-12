@@ -22,23 +22,14 @@ const MAX_EVENT_PATHS: usize = 128;
 /// Drain the queue and rescan this many times before reporting the refresh failed.
 const MAX_RECOVERY_RESCANS: usize = 2;
 
-#[derive(Debug, Clone, Copy)]
-enum FileAction {
-    Insert,
-    /// Production reconciles removals through `remove_subtrees`; only the
-    /// event-level tests drive explicit removals.
-    #[cfg_attr(not(test), allow(dead_code))]
-    Remove,
-}
-
 pub struct Volume {
     pub drive: String,
     cache_path: std::path::PathBuf,
     file_map: FileMap,
     loaded: bool,
     watcher: Option<RecommendedWatcher>,
-    event_receiver: Option<mpsc::Receiver<notify::Result<Event>>>,
-    pending_event: Option<notify::Result<Event>>,
+    event_receiver: Option<mpsc::Receiver<Event>>,
+    pending_event: Option<Event>,
     rescan_required: Arc<AtomicBool>,
     saved_item_count: usize,
     excluded_dirs: ExcludedDirs,
@@ -103,8 +94,7 @@ impl Volume {
     }
 
     pub fn index_status(&self) -> VolumeIndexStatus {
-        let index_file_path = self.index_file_path();
-        let index_file_metadata = index_file_path.metadata().ok();
+        let index_file_metadata = self.cache_path.metadata().ok();
         let loaded_item_count = self.file_map.len();
         let index_item_count = match loaded_item_count.max(self.saved_item_count) {
             0 => None,
@@ -132,31 +122,17 @@ impl Volume {
         self.pending_event = None;
     }
 
-    #[cfg(test)]
-    fn process_path(&mut self, path: &std::path::Path, action: FileAction) {
-        self.process_path_with_cancel(path, action, None).unwrap();
-    }
-
-    fn process_path_with_cancel(
+    fn index_event_path(
         &mut self,
         path: &std::path::Path,
-        action: FileAction,
         cancel: Option<&AtomicBool>,
     ) -> io::Result<()> {
         cache::check_cancel(cancel)?;
-        // Removed directories no longer have metadata; remove descendants by indexed path.
-        if matches!(action, FileAction::Remove) {
-            return self.file_map.remove_subtrees(&[path.to_owned()], cancel);
-        }
-        if self.is_ignored_event_path(path, action) {
-            return Ok(());
-        }
         // A directory arriving via rename/create may have no child notifications.
-        let excluded = self.excluded_dirs.clone();
         for entry in WalkDir::new(path)
             .follow_links(false)
             .into_iter()
-            .filter_entry(|entry| !is_ignored_walk_entry(entry, &excluded))
+            .filter_entry(|entry| !is_ignored_walk_entry(entry, &self.excluded_dirs))
         {
             cache::check_cancel(cancel)?;
             match entry {
@@ -179,80 +155,28 @@ impl Volume {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn handle_event(&mut self, event: Event) {
-        use EventKind::*;
-        use ModifyKind::Name;
-
-        match event.kind {
-            Create(_) => {
-                for path in &event.paths {
-                    self.process_path(path, FileAction::Insert);
-                }
-            }
-            Remove(_) => {
-                for path in &event.paths {
-                    self.process_path(path, FileAction::Remove);
-                }
-            }
-            Modify(Name(rename_mode)) => match rename_mode {
-                RenameMode::From => {
-                    for path in &event.paths {
-                        self.process_path(path, FileAction::Remove);
-                    }
-                }
-                RenameMode::To => {
-                    for path in &event.paths {
-                        self.process_path(path, FileAction::Insert);
-                    }
-                }
-                RenameMode::Both => {
-                    let mut paths = event.paths.iter();
-                    if let (Some(from), Some(to)) = (paths.next(), paths.next()) {
-                        self.process_path(from, FileAction::Remove);
-                        self.process_path(to, FileAction::Insert);
-                    }
-                }
-                _ => {
-                    for path in &event.paths {
-                        if path.exists() {
-                            self.process_path(path, FileAction::Insert);
-                        } else {
-                            self.process_path(path, FileAction::Remove);
-                        }
-                    }
-                }
-            },
-            _ => {}
-        }
-    }
-
     fn handle_file_events_with_cancel(&mut self, cancel: Option<&AtomicBool>) -> io::Result<()> {
-        let Some(receiver) = self.event_receiver.take() else {
+        let Some(receiver) = &self.event_receiver else {
             return Ok(());
         };
 
         let mut paths = std::collections::HashSet::new();
-        for event_result in self
+        for event in self
             .pending_event
             .take()
             .into_iter()
             .chain(receiver.try_iter())
             .take(EVENT_CAPACITY)
         {
-            match event_result {
-                Ok(event) => paths.extend(event.paths),
-                Err(_) => self.rescan_required.store(true, Ordering::Release),
-            }
+            paths.extend(event.paths);
         }
-        self.event_receiver = Some(receiver);
         // A parent reconciliation already covers its descendants, including
         // removed directories whose metadata is no longer available.
         let roots = coalesced_paths(&paths);
         self.file_map.remove_subtrees(&roots, cancel)?;
         for path in roots {
             if path.exists() {
-                self.process_path_with_cancel(&path, FileAction::Insert, cancel)?;
+                self.index_event_path(&path, cancel)?;
             }
         }
 
@@ -287,46 +211,22 @@ impl Volume {
         self.rescan_required.store(false, Ordering::Release);
         self.release_index_without_save();
 
-        // Build the root path based on the drive letter
-        let root_path = self.drive.clone();
-
-        // Check if the root path exists
-        if !std::path::Path::new(&root_path).exists() {
-            log::error!(
-                "{} Root path {} does not exist, skipping index build",
-                self.drive,
-                root_path
-            );
+        if !std::path::Path::new(&self.drive).exists() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("Root path {root_path} does not exist"),
+                format!("Root path {} does not exist", self.drive),
             ));
         }
 
         self.start_watching()
             .map_err(|error| io::Error::other(error.to_string()))?;
 
-        // Walk the directory tree using walkdir
-        let walkdir = WalkDir::new(&root_path).follow_links(false); // don't follow symbolic links to avoid infinite loops
-        let excluded_dirs = self.excluded_dirs.clone();
-
-        let walker = walkdir
+        for entry in WalkDir::new(&self.drive)
+            .follow_links(false)
             .into_iter()
-            .filter_entry(move |e| !is_ignored_walk_entry(e, &excluded_dirs));
-
-        for entry in walker {
-            if cancel
-                .map(|cancel| cancel.load(Ordering::Relaxed))
-                .unwrap_or(false)
-            {
-                log::info!("{} Volume::build_index cancelled by user", self.drive);
-                self.release_index_without_save();
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "Index build cancelled",
-                ));
-            }
-
+            .filter_entry(|entry| !is_ignored_walk_entry(entry, &self.excluded_dirs))
+        {
+            cache::check_cancel(cancel)?;
             let entry = match entry {
                 Ok(entry) => entry,
                 // A protected or vanished child must not discard the entire index.
@@ -338,37 +238,17 @@ impl Volume {
                 Err(error) => return Err(io::Error::other(error.to_string())),
             };
 
-            let path = entry.path();
-
-            // Get the file name
-            let file_name = match entry.file_name().to_str() {
-                Some(name) => name.to_string(),
-                None => {
-                    log::warn!("Invalid UTF-8 filename: {:?}", entry.file_name());
-                    continue;
-                }
+            let Some(name) = entry.file_name().to_str() else {
+                log::warn!("Invalid UTF-8 filename: {:?}", entry.file_name());
+                continue;
             };
-
-            // Get parent directory path
-            let parent_path = match path.parent() {
-                Some(parent) => parent.to_string_lossy().to_string(),
-                None => root_path.clone(), // If no parent, use root
-            };
-
-            // Insert into file map
-            self.file_map.insert(file_name, parent_path);
+            let parent = entry.path().parent().map_or_else(
+                || self.drive.clone(),
+                |path| path.to_string_lossy().into_owned(),
+            );
+            self.file_map.insert(name.to_owned(), parent);
         }
-
-        if cancel
-            .map(|cancel| cancel.load(Ordering::Relaxed))
-            .unwrap_or(false)
-        {
-            self.release_index_without_save();
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Index build cancelled",
-            ));
-        }
+        cache::check_cancel(cancel)?;
 
         log::info!(
             "{} End Volume::build_index, use time: {:?} ms",
@@ -383,7 +263,6 @@ impl Volume {
         result
     }
 
-    // searching
     #[cfg(target_os = "macos")]
     pub(crate) fn promoted(
         &self,
@@ -512,8 +391,7 @@ impl Volume {
         #[cfg(debug_assertions)]
         log::info!("{} Begin Volume::serialization_write", self.drive);
 
-        self.file_map
-            .save(&self.index_file_path().to_string_lossy())?;
+        self.file_map.save(&self.cache_path.to_string_lossy())?;
         self.saved_item_count = self.file_map.len();
 
         #[cfg(debug_assertions)]
@@ -542,7 +420,7 @@ impl Volume {
         log::info!("{} Begin Volume::serialization_read", self.drive);
 
         self.file_map
-            .read_with_cancel(&self.index_file_path().to_string_lossy(), cancel)?;
+            .read_with_cancel(&self.cache_path.to_string_lossy(), cancel)?;
         self.loaded = true;
         self.saved_item_count = self.file_map.len();
 
@@ -554,29 +432,6 @@ impl Volume {
         );
 
         Ok(())
-    }
-
-    fn index_file_path(&self) -> std::path::PathBuf {
-        self.cache_path.clone()
-    }
-
-    fn is_ignored_event_path(&self, path: &std::path::Path, action: FileAction) -> bool {
-        if has_hidden_component(path) {
-            return true;
-        }
-
-        #[cfg(target_os = "macos")]
-        if has_named_component(path, &["cache", "caches"]) {
-            return true;
-        }
-
-        match action {
-            FileAction::Insert => {
-                self.excluded_dirs.is_excluded_parent_path(path)
-                    || (path.is_dir() && self.excluded_dirs.is_excluded_path(path))
-            }
-            FileAction::Remove => self.excluded_dirs.is_excluded_parent_path(path),
-        }
     }
 }
 
@@ -596,7 +451,7 @@ fn coalesced_paths(
 }
 
 fn enqueue_event(
-    sender: &mpsc::SyncSender<notify::Result<Event>>,
+    sender: &mpsc::SyncSender<Event>,
     rescan: &AtomicBool,
     excluded: &ExcludedDirs,
     result: notify::Result<Event>,
@@ -625,7 +480,7 @@ fn enqueue_event(
     if event.paths.is_empty() {
         return;
     }
-    match sender.try_send(Ok(event)) {
+    match sender.try_send(event) {
         Ok(()) => {}
         Err(mpsc::TrySendError::Full(_)) => rescan.store(true, Ordering::Release),
         // A replaced watcher may still deliver in-flight callbacks; the new
@@ -715,10 +570,10 @@ mod event_tests {
         let worker = FileData::event_loop(receiver, data);
         fs::write(root.join("created.txt"), b"fixture").unwrap();
         events
-            .send(Ok(Event::new(EventKind::Create(
-                notify::event::CreateKind::File,
-            ))
-            .add_path(root.join("created.txt"))))
+            .send(
+                Event::new(EventKind::Create(notify::event::CreateKind::File))
+                    .add_path(root.join("created.txt")),
+            )
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(8);
         while snapshot.lock().unwrap().index_item_count != initial_count + 1
@@ -776,11 +631,11 @@ mod event_tests {
         fs::rename(root.join("old.txt"), root.join("new.txt")).unwrap();
         fs::write(root.join("unannounced.txt"), b"not in event batch").unwrap();
         sender
-            .send(Ok(Event::new(EventKind::Modify(ModifyKind::Name(
-                RenameMode::Both,
-            )))
-            .add_path(root.join("old.txt"))
-            .add_path(root.join("new.txt"))))
+            .send(
+                Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                    .add_path(root.join("old.txt"))
+                    .add_path(root.join("new.txt")),
+            )
             .unwrap();
         cancel.store(true, Ordering::Release);
         assert_eq!(
@@ -812,10 +667,10 @@ mod event_tests {
         volume.release_index().unwrap();
         fs::remove_file(root.join("new.txt")).unwrap();
         sender
-            .send(Ok(Event::new(EventKind::Remove(
-                notify::event::RemoveKind::File,
-            ))
-            .add_path(root.join("new.txt"))))
+            .send(
+                Event::new(EventKind::Remove(notify::event::RemoveKind::File))
+                    .add_path(root.join("new.txt")),
+            )
             .unwrap();
         assert!(volume.checkpoint_pending_changes(&cancel).unwrap());
         volume.serialization_read().unwrap();
@@ -940,7 +795,7 @@ mod event_tests {
             .search("private.txt", None, 1, &AtomicBool::new(false));
         assert!(items.is_none_or(|page| page.items.is_empty()));
         volume.stop_watching();
-        fs::remove_file(volume.index_file_path()).unwrap();
+        fs::remove_file(&volume.cache_path).unwrap();
 
         let permissions = fs::metadata(&root).unwrap().permissions();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).unwrap();
@@ -1052,10 +907,23 @@ mod event_tests {
         fs::create_dir_all(a.join("nested")).unwrap();
         fs::write(a.join("nested/report.pdf"), b"test").unwrap();
         let mut volume = Volume::new(root.to_string_lossy().into_owned());
-        volume.process_path(&a, FileAction::Insert);
+        let (sender, receiver) = mpsc::sync_channel(EVENT_CAPACITY);
+        volume.event_receiver = Some(receiver);
+        let deliver = |volume: &mut Volume, event| {
+            enqueue_event(
+                &sender,
+                &volume.rescan_required,
+                &volume.excluded_dirs,
+                Ok(event),
+            );
+            volume.handle_file_events_with_cancel(None).unwrap();
+        };
+        let created = Event::new(EventKind::Create(notify::event::CreateKind::Folder));
+        deliver(&mut volume, created.clone().add_path(a.clone()));
         assert_eq!(volume.file_map.len(), 3);
         fs::rename(&a, &b).unwrap();
-        volume.handle_event(
+        deliver(
+            &mut volume,
             Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
                 .add_path(a)
                 .add_path(b.clone()),
@@ -1068,17 +936,21 @@ mod event_tests {
             crate::file_data::excluded_dirs::parse_excluded_dirs("excluded", None);
         let hidden = root.join("excluded");
         fs::rename(&b, &hidden).unwrap();
-        volume.handle_event(
+        deliver(
+            &mut volume,
             Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
                 .add_path(b.clone())
                 .add_path(hidden.clone()),
         );
         assert_eq!(volume.file_map.len(), 0);
         fs::rename(&hidden, &b).unwrap();
-        volume.process_path(&b, FileAction::Insert);
+        deliver(&mut volume, created.add_path(b.clone()));
         assert_eq!(volume.file_map.len(), 3);
         fs::remove_dir_all(&b).unwrap();
-        volume.process_path(&b, FileAction::Remove);
+        deliver(
+            &mut volume,
+            Event::new(EventKind::Remove(notify::event::RemoveKind::Folder)).add_path(b),
+        );
         assert_eq!(volume.file_map.len(), 0);
     }
 }

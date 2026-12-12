@@ -591,19 +591,7 @@ mod tests {
         use super::*;
         use gpui::AppContext;
         use gpui_kit::component::Root;
-        use rotor_common::ConfigService;
-        use rotor_runtime::{ServiceOptions, Services};
-        use std::sync::Mutex;
-
-        let profile = tempfile::tempdir().unwrap();
-        let config = ConfigService::load_from(profile.path()).unwrap();
-        let (services, events) = Services::new(
-            Arc::new(Mutex::new(config)),
-            None,
-            ServiceOptions { index_files: false },
-        )
-        .unwrap();
-        let services = Arc::new(services);
+        let (_profile, services, events) = crate::test_services(&[]);
         let mut app = gpui::TestAppContext::single();
         app.update(gpui_kit::component::init);
         let mut view = None;
@@ -658,19 +646,9 @@ mod tests {
         use gpui::AppContext;
         use gpui_kit::component::Root;
         use rotor_common::{ConfigService, config::shortcut_enabled};
-        use rotor_runtime::ServiceOptions;
 
-        let profile = tempfile::tempdir().unwrap();
-        let mut config = ConfigService::load_from(profile.path()).unwrap();
         let key = "shortcut_pinwin_close";
-        config.set(key.into(), "F9".into()).unwrap();
-        let (services, events) = Services::new(
-            Arc::new(std::sync::Mutex::new(config)),
-            None,
-            ServiceOptions { index_files: false },
-        )
-        .unwrap();
-        let services = Arc::new(services);
+        let (profile, services, events) = crate::test_services(&[(key, "F9")]);
         app.update(gpui_kit::component::init);
         let mut view = None;
         let (_, cx) = app.add_window_view(|window, cx| {
@@ -715,20 +693,9 @@ mod tests {
         use gpui::AppContext;
         use gpui_kit::component::Root;
         use rotor_common::ConfigService;
-        use rotor_runtime::ServiceOptions;
 
-        let profile = tempfile::tempdir().unwrap();
-        let mut config = ConfigService::load_from(profile.path()).unwrap();
-        config
-            .set("shortcut_pinwin_close".into(), "F9".into())
-            .unwrap();
-        let (services, _events) = Services::new(
-            Arc::new(std::sync::Mutex::new(config)),
-            None,
-            ServiceOptions { index_files: false },
-        )
-        .unwrap();
-        let services = Arc::new(services);
+        let key = "shortcut_pinwin_close";
+        let (profile, services, _events) = crate::test_services(&[(key, "F9")]);
         let mut actions = services.quick_actions().unwrap();
         assert!(actions[0].enabled);
         let mut app = gpui::TestAppContext::single();

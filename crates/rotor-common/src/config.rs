@@ -1,3 +1,4 @@
+use crate::settings::keys;
 use std::error::Error;
 use std::sync::LazyLock;
 use std::{
@@ -12,78 +13,46 @@ pub type Config = HashMap<String, String>;
 pub const DEFAULT_QUICK_ACTIONS: &str = r#"[{"id":"terminal","name":"Terminal","shortcut":"Cmd+Shift+T","command":"open -a Terminal","enabled":true},{"id":"finder","name":"Finder","shortcut":"Cmd+Shift+E","command":"open -a Finder ~","enabled":true}]"#;
 #[cfg(target_os = "windows")]
 pub const DEFAULT_QUICK_ACTIONS: &str = r#"[{"id":"terminal","name":"Terminal","shortcut":"Ctrl+Shift+T","command":"start wt","enabled":true}]"#;
+// Release tooling also builds rotor-common on Linux without launching the app.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub const DEFAULT_QUICK_ACTIONS: &str = r#"[{"id":"terminal","name":"Terminal","shortcut":"Ctrl+Shift+T","command":"x-terminal-emulator","enabled":true},{"id":"files","name":"Files","shortcut":"Ctrl+Shift+E","command":"xdg-open ~","enabled":true}]"#;
-
-pub const DEFAULT_TRANSLATOR_DEEPSEEK_MODEL: &str = "deepseek-v4-flash";
-
-#[cfg(target_os = "macos")]
-pub const DEFAULT_SEARCH_SHORTCUT: &str = "Cmd+Shift+F";
-#[cfg(not(target_os = "macos"))]
-pub const DEFAULT_SEARCH_SHORTCUT: &str = "Ctrl+Shift+F";
-
-#[cfg(target_os = "macos")]
-pub const DEFAULT_SCREENSHOT_SHORTCUT: &str = "Cmd+Shift+S";
-#[cfg(not(target_os = "macos"))]
-pub const DEFAULT_SCREENSHOT_SHORTCUT: &str = "Ctrl+Shift+S";
-
-#[cfg(target_os = "macos")]
-pub const DEFAULT_TRANSLATE_SELECT_SHORTCUT: &str = "Cmd+Shift+D";
-#[cfg(not(target_os = "macos"))]
-pub const DEFAULT_TRANSLATE_SELECT_SHORTCUT: &str = "Ctrl+Shift+D";
-
-#[cfg(target_os = "macos")]
-pub const DEFAULT_TRANSLATE_INPUT_SHORTCUT: &str = "Cmd+Shift+W";
-#[cfg(not(target_os = "macos"))]
-pub const DEFAULT_TRANSLATE_INPUT_SHORTCUT: &str = "Ctrl+Shift+W";
-
-#[cfg(target_os = "macos")]
-pub const DEFAULT_SEARCH_EXCLUDED_DIRS: &str =
-    "~/Library\nnode_modules\ntarget\ndist\nbuild\n.git\n.next\n.cache\ncoverage";
-#[cfg(not(target_os = "macos"))]
-pub const DEFAULT_SEARCH_EXCLUDED_DIRS: &str =
-    "node_modules\ntarget\ndist\nbuild\n.git\n.next\n.cache\ncoverage";
+pub const DEFAULT_QUICK_ACTIONS: &str = "[]";
 
 static DEFAULT_CONFIG: LazyLock<Config> = LazyLock::new(|| {
-    HashMap::from([
-        ("language".into(), "0".into()),
-        ("theme".into(), "0".into()),
-        ("save_path".into(), "".into()),
+    let modifier = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    let shortcut = |key| format!("{modifier}+Shift+{key}");
+    let library = if cfg!(target_os = "macos") {
+        "~/Library\n"
+    } else {
+        ""
+    };
+    let excluded =
+        format!("{library}node_modules\ntarget\ndist\nbuild\n.git\n.next\n.cache\ncoverage");
+    let mut config = Config::from([
+        (keys::LANGUAGE.into(), "0".into()),
+        (keys::THEME.into(), "0".into()),
+        (keys::SAVE_PATH.into(), "".into()),
         ("if_auto_change_save_path".into(), "true".into()),
         ("if_ask_save_path".into(), "true".into()),
-        ("zoom_delta".into(), "2".into()),
-        ("shortcut_search".into(), DEFAULT_SEARCH_SHORTCUT.into()),
-        (
-            "shortcut_screenshot".into(),
-            DEFAULT_SCREENSHOT_SHORTCUT.into(),
-        ),
+        (keys::ZOOM_DELTA.into(), "2".into()),
+        ("shortcut_search".into(), shortcut('F')),
+        ("shortcut_screenshot".into(), shortcut('S')),
         ("shortcut_pinwin_save".into(), "S".into()),
         ("shortcut_pinwin_close".into(), "Escape".into()),
         ("shortcut_pinwin_copy".into(), "Enter".into()),
         ("shortcut_pinwin_hide".into(), "H".into()),
-        (
-            "shortcut_translate_select".into(),
-            DEFAULT_TRANSLATE_SELECT_SHORTCUT.into(),
-        ),
-        (
-            "shortcut_translate_input".into(),
-            DEFAULT_TRANSLATE_INPUT_SHORTCUT.into(),
-        ),
-        ("translator_engine".into(), "google".into()),
-        ("translator_deepseek_api_key".into(), "".into()),
-        (
-            "translator_deepseek_model".into(),
-            DEFAULT_TRANSLATOR_DEEPSEEK_MODEL.into(),
-        ),
-        ("translator_custom_url".into(), "".into()),
-        ("translator_custom_key".into(), "".into()),
-        ("translator_target_lang".into(), "auto".into()),
-        ("quick_actions".into(), DEFAULT_QUICK_ACTIONS.into()),
-        (
-            "search_excluded_dirs".into(),
-            DEFAULT_SEARCH_EXCLUDED_DIRS.into(),
-        ),
-    ])
+        ("shortcut_translate_select".into(), shortcut('D')),
+        ("shortcut_translate_input".into(), shortcut('W')),
+        (keys::TRANSLATOR_ENGINE.into(), "google".into()),
+        (keys::TRANSLATOR_TARGET_LANG.into(), "auto".into()),
+        (keys::QUICK_ACTIONS.into(), DEFAULT_QUICK_ACTIONS.into()),
+        (keys::SEARCH_EXCLUDED_DIRS.into(), excluded),
+    ]);
+    crate::ai_provider::add_defaults(&mut config);
+    config
 });
 
 /// The built-in value before applying any user profile overrides.
@@ -99,12 +68,12 @@ pub fn shortcut_enabled(config: &Config, key: &str) -> bool {
         .is_none_or(|enabled| enabled != "false")
 }
 
-pub struct AppConfig {
+pub struct ConfigService {
     /// The on-disk table. Unknown keys and non-string scalar types survive
     /// every save until that key itself is written.
     document: toml::Table,
     config: Config,
-    path: Option<PathBuf>,
+    directory: PathBuf,
 }
 
 /// Read scalars as their TOML text so a hand-edited `zoom_delta = 2` or
@@ -121,7 +90,7 @@ fn scalar_text(value: &toml::Value) -> Option<String> {
     }
 }
 
-impl AppConfig {
+impl ConfigService {
     /// Explicit-path service used by the native shell and isolated tests.
     /// Corrupt or unreadable files are never silently replaced with defaults.
     pub fn load_from(directory: &Path) -> Result<Self, Box<dyn Error>> {
@@ -142,20 +111,8 @@ impl AppConfig {
         Ok(Self {
             document,
             config,
-            path: Some(path),
+            directory: directory.to_owned(),
         })
-    }
-
-    fn save_candidate(&self, document: &toml::Table) -> Result<(), Box<dyn Error>> {
-        let path = self
-            .path
-            .as_deref()
-            .ok_or_else(|| std::io::Error::other("configuration path unavailable"))?;
-        crate::persistence::atomic_write_private(
-            path,
-            toml::to_string_pretty(document)?.as_bytes(),
-        )?;
-        Ok(())
     }
 
     pub fn set(&mut self, k: String, v: String) -> Result<(), Box<dyn Error>> {
@@ -167,19 +124,17 @@ impl AppConfig {
         entries: impl IntoIterator<Item = (String, String)>,
     ) -> Result<(), Box<dyn Error>> {
         let mut document = self.document.clone();
-        let mut candidate = self.config.clone();
-        for (key, value) in entries {
+        let entries: Vec<_> = entries.into_iter().collect();
+        for (key, value) in &entries {
             document.insert(key.clone(), toml::Value::String(value.clone()));
-            candidate.insert(key, value);
         }
-        self.save_candidate(&document)?;
+        crate::persistence::atomic_write_private(
+            &self.directory.join("config.toml"),
+            toml::to_string_pretty(&document)?.as_bytes(),
+        )?;
         self.document = document;
-        self.config = candidate;
+        self.config.extend(entries);
         Ok(())
-    }
-
-    pub fn get(&self, k: &str) -> Option<&String> {
-        self.config.get(k).or_else(|| DEFAULT_CONFIG.get(k))
     }
 
     pub fn get_user(&self, k: &str) -> Option<&String> {
@@ -188,13 +143,12 @@ impl AppConfig {
 
     pub fn get_all(&self) -> Config {
         let mut merged = DEFAULT_CONFIG.clone();
-        merged.extend(self.config.clone());
-        crate::ai_provider::apply_defaults(&mut merged);
+        merged.extend(self.config.iter().map(|(k, v)| (k.clone(), v.clone())));
         merged
     }
 
-    pub fn data_directory(&self) -> Option<&Path> {
-        self.path.as_deref().and_then(Path::parent)
+    pub fn data_directory(&self) -> &Path {
+        &self.directory
     }
 }
 
@@ -226,14 +180,14 @@ mod tests {
             "future_key = \"preserve\"\nlanguage = \"0\"\n",
         )
         .unwrap();
-        let mut config = AppConfig::load_from(directory.path()).unwrap();
+        let mut config = ConfigService::load_from(directory.path()).unwrap();
         config
             .set_many([
                 ("language".into(), "1".into()),
                 ("theme".into(), "2".into()),
             ])
             .unwrap();
-        let restored = AppConfig::load_from(directory.path()).unwrap();
+        let restored = ConfigService::load_from(directory.path()).unwrap();
         assert_eq!(
             restored.get_user("future_key").map(String::as_str),
             Some("preserve")
@@ -246,7 +200,7 @@ mod tests {
     #[test]
     fn failed_replace_keeps_memory_and_cleans_temporary_file() {
         let directory = tempfile::tempdir().unwrap();
-        let mut config = AppConfig::load_from(directory.path()).unwrap();
+        let mut config = ConfigService::load_from(directory.path()).unwrap();
         // A directory at the final file name reliably fails on both platforms.
         fs::create_dir(directory.path().join("config.toml")).unwrap();
         assert!(config
@@ -270,7 +224,7 @@ mod tests {
             "zoom_delta = 2\nif_ask_save_path = true\nratio = 1.5\ntheme = '1'\n",
         )
         .unwrap();
-        let mut config = AppConfig::load_from(directory.path()).unwrap();
+        let mut config = ConfigService::load_from(directory.path()).unwrap();
         assert_eq!(config.get_user("zoom_delta").map(String::as_str), Some("2"));
         assert_eq!(
             config.get_user("if_ask_save_path").map(String::as_str),
@@ -287,13 +241,13 @@ mod tests {
         let written: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(written["zoom_delta"].as_str(), Some("3"));
         assert_eq!(written["if_ask_save_path"].as_bool(), Some(true));
-        let restored = AppConfig::load_from(directory.path()).unwrap();
+        let restored = ConfigService::load_from(directory.path()).unwrap();
         assert_eq!(restored.get_all(), config.get_all());
         // Structured values still fail loudly instead of being dropped.
         fs::write(&path, "[section]\nvalue = 1\n").unwrap();
-        assert!(AppConfig::load_from(directory.path()).is_err());
+        assert!(ConfigService::load_from(directory.path()).is_err());
         fs::write(&path, "list = [1]\n").unwrap();
-        assert!(AppConfig::load_from(directory.path()).is_err());
+        assert!(ConfigService::load_from(directory.path()).is_err());
     }
 
     #[test]
@@ -301,42 +255,34 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         fs::write(&path, "broken = [").unwrap();
-        assert!(AppConfig::load_from(directory.path()).is_err());
+        assert!(ConfigService::load_from(directory.path()).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "broken = [");
     }
 
     #[test]
-    fn get_all_user_values_override_defaults() {
-        let config = AppConfig {
-            document: toml::Table::new(),
-            config: HashMap::from([("language".to_string(), "1".to_string())]),
-            path: None,
-        };
-
-        assert_eq!(
-            config.get_all().get("language").map(String::as_str),
-            Some("1")
-        );
-    }
-
-    #[test]
-    fn get_all_fills_missing_values_from_defaults() {
-        let config = AppConfig {
-            document: toml::Table::new(),
-            config: HashMap::new(),
-            path: None,
-        };
-
-        assert_eq!(
-            config.get_all().get("zoom_delta").map(String::as_str),
-            Some("2")
-        );
-        assert_eq!(
-            config
-                .get_all()
-                .get("translator_deepseek_model")
-                .map(String::as_str),
-            Some("deepseek-v4-flash")
-        );
+    fn profile_overrides_defaults_and_retired_keys_roundtrip_without_becoming_defaults() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = ConfigService::load_from(directory.path()).unwrap();
+        let defaults = config.get_all();
+        assert_eq!(defaults["zoom_delta"], "2");
+        assert_eq!(defaults["ai_deepseek_model"], "deepseek-v4-flash");
+        assert!(!defaults.contains_key("translator_custom_url"));
+        assert!(!defaults.contains_key("translator_deepseek_api_key"));
+        config
+            .set_many([
+                ("translator_custom_url".into(), "fixture".into()),
+                ("language".into(), "2".into()),
+                ("language".into(), "1".into()),
+                ("ai_deepseek_model".into(), String::new()),
+            ])
+            .unwrap();
+        config.set("theme".into(), "1".into()).unwrap();
+        let saved = ConfigService::load_from(directory.path())
+            .unwrap()
+            .get_all();
+        assert_eq!(saved, config.get_all());
+        assert_eq!(saved["language"], "1");
+        assert_eq!(saved["ai_deepseek_model"], "");
+        assert_eq!(saved["translator_custom_url"], "fixture");
     }
 }

@@ -31,11 +31,6 @@ impl Locale {
             Self::English => en,
         }
     }
-
-    /// BCP 47 tag for callers that talk to the system or a service.
-    pub fn tag(self) -> &'static str {
-        self.pick("zh-CN", "en-US")
-    }
 }
 
 /// The OS locale does not change while the process runs; query it once
@@ -59,7 +54,6 @@ mod tests {
         assert_eq!(config.locale().pick("中", "en"), "中");
         config.insert("language".into(), "2".into());
         assert_eq!(config.locale(), Locale::English);
-        assert_eq!(config.locale().tag(), "en-US");
         config.insert("language".into(), "0".into());
         assert!(matches!(config.locale(), Locale::Chinese | Locale::English));
     }

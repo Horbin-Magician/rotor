@@ -12,11 +12,7 @@ pub mod keys {
     pub const ZOOM_DELTA: &str = "zoom_delta";
     pub const SAVE_PATH: &str = "save_path";
     pub const TRANSLATOR_ENGINE: &str = "translator_engine";
-    pub const TRANSLATOR_CUSTOM_URL: &str = "translator_custom_url";
-    pub const TRANSLATOR_CUSTOM_KEY: &str = "translator_custom_key";
     pub const TRANSLATOR_TARGET_LANG: &str = "translator_target_lang";
-    pub const TRANSLATOR_DEEPSEEK_API_KEY: &str = "translator_deepseek_api_key";
-    pub const TRANSLATOR_DEEPSEEK_MODEL: &str = "translator_deepseek_model";
     pub const AI_PROVIDER: &str = "ai_provider";
     pub const AI_CUSTOM_PROTOCOL: &str = "ai_custom_protocol";
     pub const QUICK_ACTIONS: &str = "quick_actions";
@@ -68,38 +64,12 @@ impl Theme {
     }
 }
 
-/// Which translation backend a request uses.
-///
-/// Profiles written before the global AI provider settings store "deepseek";
-/// it selects the AI engine like "ai" does. Any other value keeps the
-/// historical Google fallback so a hand-edited profile still translates.
+/// Never send text to another service when the saved engine is unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TranslatorEngine {
     Google,
     Ai,
-    Custom,
-}
-
-impl TranslatorEngine {
-    pub const GOOGLE: &'static str = "google";
-    pub const AI: &'static str = "ai";
-    pub const CUSTOM: &'static str = "custom";
-
-    pub fn from_value(value: Option<&str>) -> Self {
-        match value {
-            Some("ai" | "deepseek") => Self::Ai,
-            Some("custom") => Self::Custom,
-            _ => Self::Google,
-        }
-    }
-
-    pub fn as_value(self) -> &'static str {
-        match self {
-            Self::Google => Self::GOOGLE,
-            Self::Ai => Self::AI,
-            Self::Custom => Self::CUSTOM,
-        }
-    }
+    Unsupported,
 }
 
 /// Wire protocol spoken to an AI provider.
@@ -110,23 +80,11 @@ pub enum AiProtocol {
 }
 
 impl AiProtocol {
-    pub const OPENAI: &'static str = "openai";
-    pub const ANTHROPIC: &'static str = "anthropic";
-
-    /// `None` for values this build does not speak; callers report that
-    /// instead of guessing a protocol.
     pub fn from_value(value: &str) -> Option<Self> {
         match value {
-            Self::OPENAI => Some(Self::OpenAi),
-            Self::ANTHROPIC => Some(Self::Anthropic),
+            "openai" => Some(Self::OpenAi),
+            "anthropic" => Some(Self::Anthropic),
             _ => None,
-        }
-    }
-
-    pub fn as_value(self) -> &'static str {
-        match self {
-            Self::OpenAi => Self::OPENAI,
-            Self::Anthropic => Self::ANTHROPIC,
         }
     }
 }
@@ -156,7 +114,11 @@ impl Settings for Config {
     }
 
     fn translator_engine(&self) -> TranslatorEngine {
-        TranslatorEngine::from_value(self.get(keys::TRANSLATOR_ENGINE).map(String::as_str))
+        match self.get(keys::TRANSLATOR_ENGINE).map(String::as_str) {
+            None | Some("google") => TranslatorEngine::Google,
+            Some("ai") => TranslatorEngine::Ai,
+            Some(_) => TranslatorEngine::Unsupported,
+        }
     }
 
     fn text(&self, key: &str) -> &str {
@@ -179,14 +141,13 @@ mod tests {
 
         config.insert(keys::LANGUAGE.into(), "1".into());
         config.insert(keys::THEME.into(), "2".into());
-        config.insert(keys::TRANSLATOR_ENGINE.into(), "deepseek".into());
+        config.insert(keys::TRANSLATOR_ENGINE.into(), "ai".into());
         assert_eq!(config.language(), Language::Chinese);
         assert_eq!(config.theme().forced_dark(), Some(true));
         assert_eq!(config.translator_engine(), TranslatorEngine::Ai);
 
         config.insert(keys::TRANSLATOR_ENGINE.into(), "typo".into());
-        assert_eq!(config.translator_engine(), TranslatorEngine::Google);
-        assert_eq!(TranslatorEngine::Custom.as_value(), "custom");
+        assert_eq!(config.translator_engine(), TranslatorEngine::Unsupported);
         assert_eq!(
             AiProtocol::from_value("anthropic"),
             Some(AiProtocol::Anthropic)

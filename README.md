@@ -15,6 +15,8 @@ A native desktop toolbox built with Rust, GPUI and gpui-component.
 - Configurable quick actions, shortcut recording, automatic settings saves, light/dark themes and English/Chinese interfaces.
 - Native tray, single-instance handling, startup integration and signed updater verification.
 
+If your profile uses the old DeepSeek or custom URL engine, choose Google or AI translation in **Settings → Translation**. For AI translation, configure the provider in **Settings → AI**. Rotor leaves the old settings in the profile and ignores the old credentials.
+
 ## Current platform status
 
 Rotor supports only Windows and macOS. Linux and other operating systems are not supported.

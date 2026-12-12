@@ -1,9 +1,4 @@
 use super::*;
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-};
-
 fn create(config: ConfigService) -> (Services, Receiver<RuntimeEvent>) {
     Services::new(
         Arc::new(Mutex::new(config)),
@@ -717,77 +712,6 @@ fn capture_uses_its_own_worker_when_background_capacity_is_saturated() {
     let cancelled = services.capture_id.current();
     assert!(services.capture().is_err());
     assert_eq!(services.capture_id.current(), cancelled);
-}
-
-#[test]
-fn translation_uses_isolated_configuration_and_keeps_request_identity() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let server = std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        let mut stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::WouldBlock
-                        && std::time::Instant::now() < deadline =>
-                {
-                    std::thread::sleep(Duration::from_millis(5))
-                }
-                Err(error) => panic!("test HTTP server: {error}"),
-            }
-        };
-        // Windows accepted sockets can inherit the listener's nonblocking
-        // mode. Use bounded blocking I/O for the HTTP fixture itself.
-        stream.set_nonblocking(false).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        stream
-            .set_write_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0; 1024];
-        while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-            let count = stream.read(&mut buffer).unwrap();
-            assert!(count > 0);
-            request.extend_from_slice(&buffer[..count]);
-        }
-        assert!(String::from_utf8_lossy(&request).contains("text=hello%20world"));
-        let body = "{\"translated\":\"你好\"}";
-        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-    });
-    let directory = tempfile::tempdir().unwrap();
-    let mut config = ConfigService::load_from(directory.path()).unwrap();
-    config
-        .set_many([
-            ("translator_engine".into(), "custom".into()),
-            (
-                "translator_custom_url".into(),
-                format!("http://{address}/?text={{text}}"),
-            ),
-        ])
-        .unwrap();
-    let (services, events) = create(config);
-    let id = services.translate("hello world".into()).unwrap();
-    let event = services.runtime().block_on(async {
-        tokio::time::timeout(Duration::from_secs(3), events.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    });
-    match event {
-        RuntimeEvent::TranslationFinished {
-            id: returned,
-            result,
-        } => {
-            assert_eq!(returned, id);
-            assert_eq!(result.unwrap().translated, "你好");
-        }
-        _ => panic!("expected completed custom translation"),
-    }
-    server.join().unwrap();
 }
 
 #[test]

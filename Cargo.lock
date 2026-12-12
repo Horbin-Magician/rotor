@@ -6667,6 +6667,7 @@ dependencies = [
 name = "rotor-ui"
 version = "3.3.0"
 dependencies = [
+ "async-channel",
  "chrono",
  "global-hotkey",
  "gpui-kit",
@@ -6679,7 +6680,6 @@ dependencies = [
  "rotor-runtime",
  "rotor-updater",
  "tempfile",
- "windows 0.61.3",
 ]
 
 [[package]]

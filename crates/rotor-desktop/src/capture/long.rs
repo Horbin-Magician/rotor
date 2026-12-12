@@ -32,28 +32,6 @@ pub(super) fn stop(cx: &mut App) {
 }
 
 const PANEL_GAP: f32 = 16.;
-const FRAME_THICKNESS: f32 = 2.;
-
-// Drawn outside the selection so it never enters the captured pixels.
-fn show_frame(
-    monitor: &rotor_runtime::MonitorConfig,
-    rect: ImageRect,
-) -> Result<rotor_platform::overlay::SelectionFrame, String> {
-    let (dx, dy) = rotor_platform::monitor::pixel_origin_offset(monitor);
-    let (x, y) = (monitor.x + dx, monitor.y + dy);
-    let scale = monitor.scale_factor;
-    rotor_platform::overlay::SelectionFrame::show(
-        (
-            x + rect.x as i32,
-            y + rect.y as i32,
-            rect.width,
-            rect.height,
-        ),
-        (x, y, monitor.width, monitor.height),
-        (FRAME_THICKNESS * scale).round().max(1.) as u32,
-        scale,
-    )
-}
 
 // Reserve space for the control and its shadow outside the captured pixels.
 // A fully covered display must be reselected, rather than capturing our own UI.
@@ -121,11 +99,7 @@ pub(super) fn begin(
             ),
         }
     })?;
-    let display = cx
-        .displays()
-        .into_iter()
-        .find(|d| u64::from(d.id()) as u32 == monitor.id)
-        .ok_or("Captured display is no longer available")?;
+    let display = capture_display(monitor.id, cx)?;
     let first = frame.image.crop_rgba(rect)?;
     let bounds = Bounds::new(
         display.bounds().origin + point(px(origin.0), px(origin.1)),
@@ -209,27 +183,25 @@ pub(super) fn begin(
     // Other capture requests or cancellation invalidate this worker's events.
     let setup = (|| {
         #[cfg(target_os = "windows")]
-        handle
-            .update(cx, |_, window, cx| {
-                rotor_platform::overlay::fit_client_bounds(
-                    HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?,
-                    monitor.x + (origin.0 * scale).round() as i32,
-                    monitor.y + (origin.1 * scale).round() as i32,
-                    (LONG_CAPTURE_PANEL_WIDTH * scale).round() as u32,
-                    (LONG_CAPTURE_PANEL_HEIGHT * scale).round() as u32,
-                )?;
-                window.bounds_changed(cx);
-                Ok::<_, String>(())
-            })
-            .map_err(|e| e.to_string())??;
+        fit_panel(
+            handle.into(),
+            &monitor,
+            origin,
+            (LONG_CAPTURE_PANEL_WIDTH, LONG_CAPTURE_PANEL_HEIGHT),
+            cx,
+        )?;
         close_masks(Some(window), cx)?;
         handle
             .update(cx, |_, window, _| show(window))
             .map_err(|e| e.to_string())??;
         // The outline is a visual aid only; capture proceeds without it.
-        let frame = show_frame(&monitor, rect)
-            .inspect_err(|error| log::warn!("Long capture frame: {error}"))
-            .ok();
+        let frame = rotor_platform::overlay::SelectionFrame::show(
+            &monitor,
+            (rect.x, rect.y, rect.width, rect.height),
+            rotor_platform::overlay::FRAME_COLOR,
+        )
+        .inspect_err(|error| log::warn!("Long capture frame: {error}"))
+        .ok();
         cx.global::<ShellState>()
             .services
             .start_long_capture(OperationId(session), monitor, rect, first)

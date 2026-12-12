@@ -4,6 +4,7 @@
 //! elevated relaunch, normal start) are testable without a display.
 use rotor_common::startup_flags;
 use std::{
+    cell::OnceCell,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -18,6 +19,7 @@ const DIAGNOSTIC_FLAGS: [&str; 5] = [
 
 pub(crate) struct Arguments {
     values: Vec<String>,
+    directory: OnceCell<Result<PathBuf, String>>,
 }
 
 impl Arguments {
@@ -26,7 +28,10 @@ impl Arguments {
     }
 
     pub(crate) fn new(values: Vec<String>) -> Self {
-        Self { values }
+        Self {
+            values,
+            directory: OnceCell::new(),
+        }
     }
 
     pub(crate) fn has(&self, flag: &str) -> bool {
@@ -46,13 +51,32 @@ impl Arguments {
             .ok_or_else(|| format!("Missing value for {key}"))
     }
 
+    /// Pin the resolved path for both startup and Windows installation recovery.
+    pub(crate) fn data_directory(&self) -> Result<&Path, String> {
+        self.directory
+            .get_or_init(|| {
+                let path = resolve_data_directory(
+                    self.value("--data-dir")?
+                        .map(OsString::from)
+                        .or_else(|| std::env::var_os("ROTOR_DATA_DIR")),
+                    std::env::home_dir(),
+                    std::env::current_dir().ok(),
+                )?;
+                if !path.is_absolute() {
+                    return Err("data directory must be absolute".into());
+                }
+                Ok(path)
+            })
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+
     /// `--build-info` must be the only argument.
     pub(crate) fn is_build_info(&self) -> bool {
         self.is_exactly(&["--build-info"])
     }
 
     /// True when the arguments after the executable are exactly `expected`.
-    #[warn(dead_code)]
     pub(crate) fn is_exactly(&self, expected: &[&str]) -> bool {
         self.values.len() == expected.len() + 1 && self.values[1..] == expected[..]
     }
@@ -71,7 +95,7 @@ impl Arguments {
     /// Arguments for relaunching elevated: the resolved profile and resource
     /// roots come first, every other argument follows, and a stale
     /// `--wait-for-instance` is replaced by a fresh one.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn elevated_relaunch(
         &self,
         directory: &Path,
@@ -107,7 +131,7 @@ impl Arguments {
 /// resolved against the working directory, otherwise the identity's
 /// directory in the home folder. An explicit empty value is an error rather
 /// than a silent fallback to the real profile.
-pub(crate) fn resolve_data_directory(
+fn resolve_data_directory(
     explicit: Option<OsString>,
     home: Option<PathBuf>,
     working_directory: Option<PathBuf>,
@@ -196,6 +220,11 @@ mod tests {
 
     #[test]
     fn data_directory_resolution_never_silently_uses_the_real_profile() {
+        let args = arguments(&["--data-dir", "isolated"]);
+        let expected = std::env::current_dir().unwrap().join("isolated");
+        assert_eq!(args.data_directory().unwrap(), expected);
+        assert_eq!(args.data_directory().unwrap(), expected);
+        assert!(arguments(&["--data-dir", ""]).data_directory().is_err());
         let home = Some(PathBuf::from("/home/user"));
         let cwd = Some(PathBuf::from("/work"));
         assert!(resolve_data_directory(Some(OsString::new()), home.clone(), cwd.clone()).is_err());

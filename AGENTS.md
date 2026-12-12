@@ -124,7 +124,7 @@ private keys. Preserve signature validation and tamper rejection.
   settings/hotkey coordination, pins and updates.
 - rotor-searcher: indexing, exclusions, ranking, pagination and release lifecycle.
 - rotor-screenshot: capture, native pin records, image helpers and OCR.
-- rotor-translator: Google, DeepSeek streaming and custom HTTP engines.
+- rotor-translator: Google translation and streaming translation/chat through global AI providers.
 - rotor-updater: manifests, signatures, download and platform handoff/recovery.
 
 ## Profiles and shortcuts

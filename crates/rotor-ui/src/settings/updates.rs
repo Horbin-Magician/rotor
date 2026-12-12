@@ -320,9 +320,8 @@ mod tests {
     use super::super::{Section, SettingsView};
     use gpui::{AppContext, px};
     use gpui_kit::component::{Root, WindowExt};
-    use rotor_common::ConfigService;
-    use rotor_runtime::{RuntimeEvent, ServiceOptions, Services, UpdatePhase, UpdateSnapshot};
-    use std::sync::{Arc, Mutex};
+    use rotor_runtime::{RuntimeEvent, UpdatePhase, UpdateSnapshot};
+    use std::sync::Arc;
 
     #[test]
     fn update_dialog_tracks_events_without_growing_the_settings_row() {
@@ -330,14 +329,7 @@ mod tests {
             .name("update-dialog-main-stack".into())
             .stack_size(1024 * 1024)
             .spawn(|| {
-                let profile = tempfile::tempdir().unwrap();
-                let config = ConfigService::load_from(profile.path()).unwrap();
-                let (services, _events) = Services::new(
-                    Arc::new(Mutex::new(config)),
-                    None,
-                    ServiceOptions { index_files: false },
-                ).unwrap();
-                let services = Arc::new(services);
+                let (_profile, services, _events) = crate::test_services(&[]);
                 let mut cx = gpui::TestAppContext::single();
                 cx.update(gpui_kit::component::init);
                 let mut settings = None;

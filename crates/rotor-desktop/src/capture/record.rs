@@ -7,7 +7,6 @@ use rotor_ui::{
 };
 
 const PANEL_GAP: f32 = 8.;
-const FRAME_THICKNESS: f32 = 2.;
 const RECORD_FRAME_COLOR: (u8, u8, u8) = (0xe8, 0x5d, 0x5d);
 
 pub(super) struct ScreenRecord {
@@ -35,27 +34,6 @@ pub(super) fn stop(cx: &mut App) {
             .window
             .update(cx, |_, window, _| window.remove_window());
     }
-}
-
-fn show_frame(
-    monitor: &rotor_runtime::MonitorConfig,
-    rect: ImageRect,
-) -> Result<rotor_platform::overlay::SelectionFrame, String> {
-    let (dx, dy) = rotor_platform::monitor::pixel_origin_offset(monitor);
-    let (x, y) = (monitor.x + dx, monitor.y + dy);
-    let scale = monitor.scale_factor;
-    rotor_platform::overlay::SelectionFrame::show_with_color(
-        (
-            x + rect.x as i32,
-            y + rect.y as i32,
-            rect.width,
-            rect.height,
-        ),
-        (x, y, monitor.width, monitor.height),
-        (FRAME_THICKNESS * scale).round().max(1.) as u32,
-        scale,
-        RECORD_FRAME_COLOR,
-    )
 }
 
 /// Center the bar below the selection, then above it. Only overlap the
@@ -105,11 +83,7 @@ pub(super) fn begin(
     }
     let monitor = frame.monitor.clone();
     let scale = monitor.scale_factor;
-    let display = cx
-        .displays()
-        .into_iter()
-        .find(|d| u64::from(d.id()) as u32 == monitor.id)
-        .ok_or("Captured display is no longer available")?;
+    let display = capture_display(monitor.id, cx)?;
     let work = display.visible_bounds();
     let screen_origin = display.bounds().origin;
     let origin = panel_origin(
@@ -211,19 +185,13 @@ pub(super) fn begin(
 
     let setup = (|| {
         #[cfg(target_os = "windows")]
-        handle
-            .update(cx, |_, window, cx| {
-                rotor_platform::overlay::fit_client_bounds(
-                    HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?,
-                    monitor.x + (origin.0 * scale).round() as i32,
-                    monitor.y + (origin.1 * scale).round() as i32,
-                    (SCREEN_RECORD_PANEL_WIDTH * scale).round() as u32,
-                    (SCREEN_RECORD_PANEL_HEIGHT * scale).round() as u32,
-                )?;
-                window.bounds_changed(cx);
-                Ok::<_, String>(())
-            })
-            .map_err(|e| e.to_string())??;
+        fit_panel(
+            handle.into(),
+            &monitor,
+            origin,
+            (SCREEN_RECORD_PANEL_WIDTH, SCREEN_RECORD_PANEL_HEIGHT),
+            cx,
+        )?;
         let _ = handle.update(cx, |_, window, _| {
             if let Ok(raw) = HasWindowHandle::window_handle(window)
                 && let Err(error) = rotor_platform::overlay::exclude_from_capture(raw)
@@ -235,9 +203,13 @@ pub(super) fn begin(
         handle
             .update(cx, |_, window, _| show(window))
             .map_err(|e| e.to_string())??;
-        let outline = show_frame(&monitor, rect)
-            .inspect_err(|error| log::warn!("Screen record frame: {error}"))
-            .ok();
+        let outline = rotor_platform::overlay::SelectionFrame::show(
+            &monitor,
+            (rect.x, rect.y, rect.width, rect.height),
+            RECORD_FRAME_COLOR,
+        )
+        .inspect_err(|error| log::warn!("Screen record frame: {error}"))
+        .ok();
         cx.global::<ShellState>()
             .services
             .start_screen_record(

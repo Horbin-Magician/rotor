@@ -218,7 +218,7 @@ impl RecordingSpool {
         let dirty = if self.entries.is_empty() {
             Some((0, 0, self.width, self.height))
         } else {
-            diff_bgra_rect(&self.prev_bgra, &bgra, self.width, self.height)
+            diff_rect::<4>(&self.prev_bgra, &bgra, self.width, self.height)
         };
         if let Some((x, y, w, h)) = dirty {
             let patch_bytes = u64::from(w) * u64::from(h) * 4;
@@ -454,7 +454,7 @@ pub fn export_gif(
                         None => GifFrame::from_rgb_speed(out_w as u16, out_h as u16, &rgb, speed),
                         Some(prev) => {
                             let (dx, dy, dw, dh) =
-                                diff_rgb_rect(prev, &rgb, out_w, out_h).unwrap_or((0, 0, 1, 1));
+                                diff_rect::<3>(prev, &rgb, out_w, out_h).unwrap_or((0, 0, 1, 1));
                             let patch = crop_rgb(&rgb, out_w, dx, dy, dw, dh);
                             let mut sub =
                                 GifFrame::from_rgb_speed(dw as u16, dh as u16, &patch, speed);
@@ -587,13 +587,13 @@ fn temp_gif_path(output: &Path) -> Result<PathBuf, String> {
     Ok(parent.join(format!(".rotor-gif-{pid}-{seq}.tmp.gif")))
 }
 
-fn diff_bgra_rect(
+fn diff_rect<const CHANNELS: usize>(
     prev: &[u8],
     curr: &[u8],
     width: u32,
     height: u32,
 ) -> Option<(u32, u32, u32, u32)> {
-    let stride = width as usize * 4;
+    let stride = width as usize * CHANNELS;
     let mut min_y = None;
     let mut max_y = 0usize;
     for y in 0..height as usize {
@@ -617,67 +617,15 @@ fn diff_bgra_rect(
             continue;
         }
         for x in 0..min_x {
-            let i = x * 4;
-            if p_row[i..i + 4] != c_row[i..i + 4] {
+            let i = x * CHANNELS;
+            if p_row[i..i + CHANNELS] != c_row[i..i + CHANNELS] {
                 min_x = x;
                 break;
             }
         }
         for x in (max_x..width as usize).rev() {
-            let i = x * 4;
-            if p_row[i..i + 4] != c_row[i..i + 4] {
-                max_x = x;
-                break;
-            }
-        }
-    }
-    Some((
-        min_x as u32,
-        min_y as u32,
-        (max_x - min_x + 1) as u32,
-        (max_y - min_y + 1) as u32,
-    ))
-}
-
-fn diff_rgb_rect(
-    prev: &[u8],
-    curr: &[u8],
-    width: u32,
-    height: u32,
-) -> Option<(u32, u32, u32, u32)> {
-    let stride = width as usize * 3;
-    let mut min_y = None;
-    let mut max_y = 0usize;
-    for y in 0..height as usize {
-        let start = y * stride;
-        let end = start + stride;
-        if prev[start..end] != curr[start..end] {
-            if min_y.is_none() {
-                min_y = Some(y);
-            }
-            max_y = y;
-        }
-    }
-    let min_y = min_y?;
-    let mut min_x = width as usize;
-    let mut max_x = 0usize;
-    for y in min_y..=max_y {
-        let row_offset = y * stride;
-        let p_row = &prev[row_offset..row_offset + stride];
-        let c_row = &curr[row_offset..row_offset + stride];
-        if p_row == c_row {
-            continue;
-        }
-        for x in 0..min_x {
-            let i = x * 3;
-            if p_row[i..i + 3] != c_row[i..i + 3] {
-                min_x = x;
-                break;
-            }
-        }
-        for x in (max_x..width as usize).rev() {
-            let i = x * 3;
-            if p_row[i..i + 3] != c_row[i..i + 3] {
+            let i = x * CHANNELS;
+            if p_row[i..i + CHANNELS] != c_row[i..i + CHANNELS] {
                 max_x = x;
                 break;
             }
@@ -784,6 +732,27 @@ mod tests {
                 buf[i..i + 4].copy_from_slice(&bgra);
             }
         }
+    }
+
+    #[test]
+    fn changed_bounds_include_edge_pixels_and_the_last_channel() {
+        fn check<const CHANNELS: usize>() {
+            let prev = vec![0; 5 * 4 * CHANNELS];
+            let mut curr = prev.clone();
+            assert_eq!(diff_rect::<CHANNELS>(&prev, &curr, 5, 4), None);
+            *curr.last_mut().unwrap() = 1;
+            assert_eq!(
+                diff_rect::<CHANNELS>(&prev, &curr, 5, 4),
+                Some((4, 3, 1, 1))
+            );
+            curr[5 * CHANNELS] = 1;
+            assert_eq!(
+                diff_rect::<CHANNELS>(&prev, &curr, 5, 4),
+                Some((0, 1, 5, 3))
+            );
+        }
+        check::<3>();
+        check::<4>();
     }
 
     #[test]

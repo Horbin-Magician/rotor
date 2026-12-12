@@ -840,27 +840,18 @@ mod tests {
     use super::{SearchView, result_label, search_height};
     use gpui_kit::component::Root;
     use gpui_kit::{AppContext, TestAppContext};
-    use rotor_runtime::{OperationId, RuntimeEvent, ServiceOptions, Services};
-    use std::sync::{Arc, Mutex};
+    use rotor_runtime::{OperationId, RuntimeEvent};
 
     #[gpui::test]
     fn timing_paint_waits_for_the_current_request(cx: &mut TestAppContext) {
         use rotor_runtime::{QueryId, SearchBatch};
         use std::{cell::Cell, rc::Rc, time::Instant};
-        let directory = tempfile::tempdir().unwrap();
-        let (services, _events) = Services::new(
-            Arc::new(Mutex::new(
-                rotor_common::ConfigService::load_from(directory.path()).unwrap(),
-            )),
-            None,
-            ServiceOptions { index_files: false },
-        )
-        .unwrap();
+        let (_profile, services, _events) = crate::test_services(&[]);
         cx.update(gpui_kit::component::init);
         let mut view = None;
         let painted = Rc::new(Cell::new(false));
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let search = cx.new(|cx| SearchView::new(Arc::new(services), window, cx));
+            let search = cx.new(|cx| SearchView::new(services, window, cx));
             search.update(cx, |view, _| {
                 view.results.begin(QueryId(2), "fixture".into(), false);
                 view.timing = Some((QueryId(2), Instant::now(), painted.clone()));
@@ -906,16 +897,7 @@ mod tests {
 
     #[gpui::test]
     fn failed_open_keeps_the_window_and_shows_the_error(cx: &mut TestAppContext) {
-        let directory = tempfile::tempdir().unwrap();
-        let (services, _events) = Services::new(
-            Arc::new(Mutex::new(
-                rotor_common::ConfigService::load_from(directory.path()).unwrap(),
-            )),
-            None,
-            ServiceOptions { index_files: false },
-        )
-        .unwrap();
-        let services = Arc::new(services);
+        let (_profile, services, _events) = crate::test_services(&[]);
         cx.update(gpui_kit::component::init);
         let mut view = None;
         let (_, cx) = cx.add_window_view(|window, cx| {

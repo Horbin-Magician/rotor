@@ -118,12 +118,11 @@ impl SettingsView {
         cx.notify();
     }
     pub fn new(
-        mut config: Config,
+        config: Config,
         services: Arc<Services>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        rotor_common::ai_provider::apply_defaults(&mut config);
         let definitions = [
             (
                 "shortcut_search",
@@ -179,105 +178,55 @@ impl SettingsView {
                 ("默认保存目录", "Default save directory"),
                 false,
             ),
-            (
-                "ai_deepseek_base_url",
-                Section::AiProvider,
-                ("API 基础地址", "API base URL"),
-                false,
-            ),
-            (
-                "ai_deepseek_api_key",
-                Section::AiProvider,
-                ("API 密钥", "API key"),
-                true,
-            ),
-            (
-                "ai_deepseek_model",
-                Section::AiProvider,
-                ("模型 ID", "Model ID"),
-                false,
-            ),
-            (
-                "ai_deepseek_max_tokens",
-                Section::AiProvider,
-                ("最大输出 Token 数", "Maximum output tokens"),
-                false,
-            ),
-            (
-                "ai_openai_base_url",
-                Section::AiProvider,
-                ("API 基础地址", "API base URL"),
-                false,
-            ),
-            (
-                "ai_openai_api_key",
-                Section::AiProvider,
-                ("API 密钥", "API key"),
-                true,
-            ),
-            (
-                "ai_openai_model",
-                Section::AiProvider,
-                ("模型 ID", "Model ID"),
-                false,
-            ),
-            (
-                "ai_openai_max_tokens",
-                Section::AiProvider,
-                ("最大输出 Token 数", "Maximum output tokens"),
-                false,
-            ),
-            (
-                "ai_anthropic_base_url",
-                Section::AiProvider,
-                ("API 基础地址", "API base URL"),
-                false,
-            ),
-            (
-                "ai_anthropic_api_key",
-                Section::AiProvider,
-                ("API 密钥", "API key"),
-                true,
-            ),
-            (
-                "ai_anthropic_model",
-                Section::AiProvider,
-                ("模型 ID", "Model ID"),
-                false,
-            ),
-            (
-                "ai_anthropic_max_tokens",
-                Section::AiProvider,
-                ("最大输出 Token 数", "Maximum output tokens"),
-                false,
-            ),
-            (
-                "ai_custom_base_url",
-                Section::AiProvider,
-                ("API 基础地址", "API base URL"),
-                false,
-            ),
-            (
-                "ai_custom_api_key",
-                Section::AiProvider,
-                ("API 密钥", "API key"),
-                true,
-            ),
-            (
-                "ai_custom_model",
-                Section::AiProvider,
-                ("模型 ID", "Model ID"),
-                false,
-            ),
-            (
-                "ai_custom_max_tokens",
-                Section::AiProvider,
-                ("最大输出 Token 数", "Maximum output tokens"),
-                false,
-            ),
         ];
+        let provider_fields = [
+            [
+                "ai_deepseek_base_url",
+                "ai_deepseek_api_key",
+                "ai_deepseek_model",
+                "ai_deepseek_max_tokens",
+            ],
+            [
+                "ai_openai_base_url",
+                "ai_openai_api_key",
+                "ai_openai_model",
+                "ai_openai_max_tokens",
+            ],
+            [
+                "ai_anthropic_base_url",
+                "ai_anthropic_api_key",
+                "ai_anthropic_model",
+                "ai_anthropic_max_tokens",
+            ],
+            [
+                "ai_custom_base_url",
+                "ai_custom_api_key",
+                "ai_custom_model",
+                "ai_custom_max_tokens",
+            ],
+        ]
+        .into_iter()
+        .flat_map(|[base_url, api_key, model, max_tokens]| {
+            [
+                (
+                    base_url,
+                    Section::AiProvider,
+                    ("API 基础地址", "API base URL"),
+                    false,
+                ),
+                (api_key, Section::AiProvider, ("API 密钥", "API key"), true),
+                (model, Section::AiProvider, ("模型 ID", "Model ID"), false),
+                (
+                    max_tokens,
+                    Section::AiProvider,
+                    ("最大输出 Token 数", "Maximum output tokens"),
+                    false,
+                ),
+            ]
+        });
         let fields: Vec<Field> = definitions
             .into_iter()
+            .chain(provider_fields)
             .map(|(key, section, label, secret)| {
                 let value = config.get(key).cloned().unwrap_or_default();
                 Field {
@@ -563,12 +512,7 @@ impl SettingsView {
             return false;
         }
         if field.section == Section::AiProvider {
-            let provider = self
-                .config
-                .get("ai_provider")
-                .map(String::as_str)
-                .unwrap_or("deepseek");
-            return field.key.starts_with(&format!("ai_{provider}_"));
+            return field.key.split('_').nth(1) == Some(self.config.text("ai_provider"));
         }
         true
     }
@@ -833,11 +777,14 @@ impl Render for SettingsView {
                         cx,
                     ));
                 }
-                if self.config.translator_engine() == TranslatorEngine::Custom {
-                    content = content.child(appearance::caption(self.t(
-                        "当前仍使用已保存的旧版 URL 翻译引擎；选择 AI 翻译后将使用全局 AI 服务。",
-                        "The saved legacy URL engine is still active. Select AI translation to use the global AI service."
-                    ), cx));
+                if self.config.translator_engine() == TranslatorEngine::Unsupported {
+                    content = content.child(appearance::caption(
+                        self.t(
+                            "已保存的翻译引擎不可用，请重新选择。",
+                            "The saved translation engine is unavailable. Choose another engine.",
+                        ),
+                        cx,
+                    ));
                 }
                 content = content
                     .child(self.dropdown(
