@@ -28,7 +28,7 @@ impl Selection {
 #[derive(Default)]
 pub(super) struct OcrSession {
     cancellation: rotor_runtime::Cancellation,
-    pending: Option<OperationId>,
+    pub(super) pending: Option<OperationId>,
     render_task: Option<Task<()>>,
     /// The pin's OCR revision when this session started.
     revision: u64,

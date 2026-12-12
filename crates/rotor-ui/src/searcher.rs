@@ -283,9 +283,9 @@ impl SearchView {
                             .items
                             .iter()
                             .any(|item| &item.file_path == path)
-                        && let Ok(prepared) = crate::capture::prepare_image(pixels.clone())
+                        && let Ok(prepared) = crate::capture::prepare_preview(pixels.clone())
                     {
-                        self.icons.insert(path.clone(), prepared.render);
+                        self.icons.insert(path.clone(), prepared);
                     }
                 }
             }

@@ -19,7 +19,7 @@ mod visual;
 pub use assets::UiAssets;
 pub use capture::{
     CaptureMode, MaskAction, MaskCallback, MaskView, PreparedCapture, PreparedImage,
-    prepare_capture, prepare_image, prepare_image_cancellable,
+    prepare_capture, prepare_image, prepare_image_cancellable, prepare_preview,
 };
 pub use pin::{
     PinActivation, PinBounds, PinBoundsSetter, PinCursorReader, PinInit, PinMinimizedReader,

@@ -536,10 +536,10 @@ pub fn handle_event(id: OperationId, event: ScreenRecordEvent, cx: &mut App) {
     match event {
         ScreenRecordEvent::Preview(image) => {
             if let Some((handle, view)) = record_view(id.0, cx)
-                && let Ok(prepared) = rotor_ui::prepare_image(image)
+                && let Ok(prepared) = rotor_ui::prepare_preview(image)
             {
                 let _ = handle.update(cx, |_, _, cx| {
-                    let _ = view.update(cx, |view, cx| view.preview(prepared.render, cx));
+                    let _ = view.update(cx, |view, cx| view.preview(prepared, cx));
                 });
             }
         }

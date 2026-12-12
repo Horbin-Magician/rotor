@@ -319,14 +319,13 @@ pub fn handle_event(id: OperationId, event: LongCaptureEvent, cx: &mut App) {
             if let Some((handle, view)) = target {
                 // Runtime thumbnails are bounded; only channel conversion runs here.
                 if let (Ok(current), Ok(tail), Ok(overview)) = (
-                    rotor_ui::prepare_image(current),
-                    rotor_ui::prepare_image(tail),
-                    rotor_ui::prepare_image(overview),
+                    rotor_ui::prepare_preview(current),
+                    rotor_ui::prepare_preview(tail),
+                    rotor_ui::prepare_preview(overview),
                 ) {
                     let _ = handle.update(cx, |_, _, cx| {
-                        let _ = view.update(cx, |view, cx| {
-                            view.preview(current.render, tail.render, overview.render, cx)
-                        });
+                        let _ =
+                            view.update(cx, |view, cx| view.preview(current, tail, overview, cx));
                     });
                 }
             }

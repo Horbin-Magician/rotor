@@ -51,7 +51,7 @@ fn main() -> Result<(), String> {
         _ => return Err("Usage: capture_pipeline_bench [--output NEW_JSON_PATH]".into()),
     };
     let mut cases = Vec::new();
-    for (width, height) in [(1920, 1080), (3840, 2160), (7680, 2160)] {
+    for (width, height) in [(1920, 1080), (3840, 2160), (7680, 2160), (1440, 12000)] {
         let mut old_samples = Vec::new();
         let mut new_samples = Vec::new();
         // Alternate order, exclude fixture allocation and discard warmup samples.
@@ -65,21 +65,44 @@ fn main() -> Result<(), String> {
                 let allocation = source.as_raw().as_ptr();
                 let start = Instant::now();
                 if baseline {
-                    // Previous PreparedImage retained both of these allocations.
-                    let mut bgra = source.as_ref().clone();
+                    // Reproduce the previous owned-image path, including the
+                    // retained full-resolution buffer beside the display tiles.
+                    let mut bgra = Arc::try_unwrap(source).unwrap();
                     for pixel in bgra.pixels_mut() {
                         pixel.0.swap(0, 2);
                     }
+                    let mut tiles = Vec::new();
+                    if width.max(height) > 4096 {
+                        for y in (0..height).step_by(4096) {
+                            for x in (0..width).step_by(4096) {
+                                let tile = image::imageops::crop_imm(
+                                    &bgra,
+                                    x,
+                                    y,
+                                    (width - x).min(4096),
+                                    (height - y).min(4096),
+                                )
+                                .to_image();
+                                tiles.push(Arc::new(RenderImage::new(vec![Frame::new(tile)])));
+                            }
+                        }
+                    }
                     let render = Arc::new(RenderImage::new(vec![Frame::new(bgra)]));
                     let elapsed = start.elapsed();
-                    black_box((&source, &render));
+                    black_box((&tiles, &render));
                     if iteration >= 2 {
                         old_samples.push(elapsed);
                     }
                 } else {
                     let prepared = rotor_ui::prepare_image(source)?;
                     let elapsed = start.elapsed();
-                    assert_eq!(prepared.render.as_bytes(0).unwrap().as_ptr(), allocation);
+                    if let Some(frame) = prepared.single_frame() {
+                        assert_eq!(frame.as_bytes(0).unwrap().as_ptr(), allocation);
+                    }
+                    assert_eq!(
+                        prepared.retained_pixel_bytes(),
+                        width as usize * height as usize * 4
+                    );
                     black_box(&prepared);
                     if iteration >= 2 {
                         new_samples.push(elapsed);
@@ -91,8 +114,8 @@ fn main() -> Result<(), String> {
         let bytes = width as usize * height as usize * 4;
         cases.push(serde_json::json!({
             "width": width, "height": height,
-            "paths": [summarize("previous two-buffer preparation", &old_samples, bytes * 2),
-                summarize("owned single-buffer preparation", &new_samples, bytes)],
+            "paths": [summarize("full image plus display tiles", &old_samples, if width.max(height)>4096 {bytes * 2} else {bytes}),
+                summarize("owned one-copy display storage", &new_samples, bytes)],
         }));
     }
     if let Some(output) = &mut output {

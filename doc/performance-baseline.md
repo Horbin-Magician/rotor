@@ -78,6 +78,6 @@ python scripts/performance-baseline.py summarize target/perf-search-001/profile/
 target/release/examples/capture_pipeline_bench.exe --output target/capture-pixels-001.json
 ```
 
-macOS 去掉 `.exe`。每档 2 次预热、30 个有效样本，交替测试历史双缓冲路径与当前单缓冲路径。报告保存所有样本、P50/P95 和理论长期持有像素字节；不是实际进程峰值。双 4K 使用等像素数的单缓冲（7680×2160），不代表两个原生窗口。此基准不覆盖原生采集、GPU、编码保存、OCR 或端到端延迟。
+macOS 去掉 `.exe`。每档 2 次预热、30 个有效样本，交替测试保留完整图像及显示瓦片的旧路径与直接生成显示瓦片的新路径。尺寸不超过 4096 的图像在两条路径中都复用原图缓冲区。1440×12000 档模拟长截图。报告保存所有样本、P50/P95 和理论长期持有像素字节；不是实际进程峰值。双 4K 使用等像素数的单缓冲（7680×2160），不代表两个原生窗口。此基准不覆盖原生采集、GPU、编码保存、OCR 或端到端延迟。
 
 完整两平台基线的当前执行状态见 [基线记录](performance-baseline-results.md)。

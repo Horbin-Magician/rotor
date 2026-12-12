@@ -585,14 +585,28 @@ mod tests {
                 error: None,
                 activate: true,
             };
-            let allocation = pin.image.render.as_bytes(0).unwrap().as_ptr();
+            let allocation = pin
+                .image
+                .single_frame()
+                .unwrap()
+                .as_bytes(0)
+                .unwrap()
+                .as_ptr();
             pin.complete_creation(OperationId(8), &result);
             assert_eq!(pin.pending, Some(OperationId(9)));
             pin.complete_creation(OperationId(9), &result);
             assert!(pin.pending.is_none());
             assert_eq!(pin.id, result.as_ref().ok().map(|pin| pin.id));
             assert_eq!(pin.error.is_some(), result.is_err());
-            assert_eq!(pin.image.render.as_bytes(0).unwrap().as_ptr(), allocation);
+            assert_eq!(
+                pin.image
+                    .single_frame()
+                    .unwrap()
+                    .as_bytes(0)
+                    .unwrap()
+                    .as_ptr(),
+                allocation
+            );
             pin.complete_creation(OperationId(9), &Err("late duplicate".into()));
             assert!(
                 !pin.error

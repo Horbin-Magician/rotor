@@ -585,11 +585,11 @@ mod tests {
                         height: 400,
                     },
                 );
-                let image = crate::prepare_image(std::sync::Arc::new(
+                let image = crate::prepare_preview(std::sync::Arc::new(
                     image::RgbaImage::from_pixel(60, 40, image::Rgba([30, 80, 120, 255])),
                 ))
                 .unwrap();
-                view.preview(image.render.clone(), image.render.clone(), image.render, cx);
+                view.preview(image.clone(), image.clone(), image, cx);
                 view.focus.focus(window, cx);
                 view
             });
