@@ -26,8 +26,7 @@ impl SettingsView {
     }
 
     fn update_download_cancelled(&self) -> bool {
-        self.update.phase == UpdatePhase::Failed
-            && self.update.error.as_deref() == Some("Update download cancelled")
+        self.update.phase == UpdatePhase::Failed && self.update.download_cancelled()
     }
 
     fn update_label(&self) -> String {
@@ -355,7 +354,7 @@ mod tests {
                     view.update(cx, |view, cx| {
                         view.update = Arc::new(UpdateSnapshot {
                             phase,
-                            error: (phase == UpdatePhase::Failed).then(|| "Synthetic network error".into()),
+                            error: (phase == UpdatePhase::Failed).then(|| rotor_runtime::UpdateError::Check("Synthetic network error".into())),
                             ..Default::default()
                         });
                         cx.notify();
@@ -391,8 +390,8 @@ mod tests {
                     snapshot.downloaded = 50;
                     snapshot.total = Some(100);
                     snapshot.error = match phase {
-                        UpdatePhase::Failed => Some("Synthetic download error\n".repeat(100)),
-                        UpdatePhase::Ready => Some("Installer identity/version differs from the selected update".into()),
+                        UpdatePhase::Failed => Some(rotor_runtime::UpdateError::Download(rotor_updater::DownloadError::Failed("Synthetic download error\n".repeat(100)))),
+                        UpdatePhase::Ready => Some(rotor_runtime::UpdateError::Install(rotor_updater::InstallError::IdentityMismatch)),
                         _ => None,
                     };
                     cx.update(|window, cx| {

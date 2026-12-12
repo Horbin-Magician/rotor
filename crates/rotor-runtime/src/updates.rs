@@ -1,7 +1,7 @@
 use crate::services::lock;
 use crate::RuntimeEvent;
 use async_channel::Sender;
-use rotor_updater::{CancellationToken, DownloadProgress, Release};
+use rotor_updater::{CancellationToken, DownloadError, DownloadProgress, InstallError, Release};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -21,6 +21,29 @@ pub enum UpdatePhase {
     Failed,
 }
 #[derive(Clone, Debug)]
+pub enum UpdateError {
+    Check(String),
+    CheckCancelled,
+    Download(DownloadError),
+    Install(InstallError),
+}
+
+impl UpdateError {
+    fn detail(&self) -> &str {
+        match self {
+            Self::Check(e)
+            | Self::Download(DownloadError::Failed(e))
+            | Self::Install(InstallError::Failed(e)) => e,
+            Self::Install(InstallError::IdentityMismatch) => {
+                "Installer identity/version differs from the selected update"
+            }
+            Self::CheckCancelled => "Update check cancelled",
+            Self::Download(DownloadError::Cancelled) => "Update download cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct UpdateSnapshot {
     pub revision: u64,
     pub phase: UpdatePhase,
@@ -28,7 +51,7 @@ pub struct UpdateSnapshot {
     pub path: Option<PathBuf>,
     pub downloaded: u64,
     pub total: Option<u64>,
-    pub error: Option<String>,
+    pub error: Option<UpdateError>,
 }
 impl Default for UpdateSnapshot {
     fn default() -> Self {
@@ -46,23 +69,20 @@ impl Default for UpdateSnapshot {
 impl UpdateSnapshot {
     /// Stable support codes; full diagnostics are recorded when state is published.
     pub fn error_code(&self) -> Option<&'static str> {
-        let error = self.error.as_deref()?;
-        if matches!(
-            error,
-            "Update download cancelled" | "Update check cancelled"
-        ) {
-            return None;
+        match self.error.as_ref()? {
+            UpdateError::CheckCancelled | UpdateError::Download(DownloadError::Cancelled) => None,
+            UpdateError::Check(_) => Some("E-UPD-001"),
+            UpdateError::Download(_) => Some("E-UPD-002"),
+            UpdateError::Install(InstallError::IdentityMismatch) => Some("E-UPD-004"),
+            UpdateError::Install(_) => Some("E-UPD-003"),
         }
-        Some(match self.phase {
-            UpdatePhase::Ready
-                if error == "Installer identity/version differs from the selected update" =>
-            {
-                "E-UPD-004"
-            }
-            UpdatePhase::Ready => "E-UPD-003",
-            _ if self.release.is_some() => "E-UPD-002",
-            _ => "E-UPD-001",
-        })
+    }
+
+    pub fn download_cancelled(&self) -> bool {
+        matches!(
+            self.error,
+            Some(UpdateError::Download(DownloadError::Cancelled))
+        )
     }
 
     pub fn busy(&self) -> bool {
@@ -94,7 +114,11 @@ fn publish(
         log::error!(
             "[{code}] update revision {}: {}",
             state.revision,
-            state.error.as_deref().unwrap_or_default()
+            state
+                .error
+                .as_ref()
+                .map(UpdateError::detail)
+                .unwrap_or_default()
         );
     }
     Arc::new(state.clone())
@@ -151,8 +175,8 @@ impl UpdateService {
         let events = self.events.clone();
         self.runtime.spawn(async move {
             let result = tokio::select! {
-                _ = cancelled.cancelled() => Err("Update check cancelled".into()),
-                result = rotor_updater::check(rotor_updater::UPDATE_ENDPOINT, env!("CARGO_PKG_VERSION"), rotor_updater::target()) => result,
+                _ = cancelled.cancelled() => Err(UpdateError::CheckCancelled),
+                result = rotor_updater::check(rotor_updater::UPDATE_ENDPOINT, env!("CARGO_PKG_VERSION"), rotor_updater::target()) => result.map_err(UpdateError::Check),
             };
             let snapshot = publish(&state, |state| match result {
                 Ok(release) => { state.phase = if release.is_some() { UpdatePhase::Available } else { UpdatePhase::Current }; state.release = release.map(Arc::new); }
@@ -192,7 +216,7 @@ impl UpdateService {
                 }
                 Err(error) => {
                     state.phase = UpdatePhase::Failed;
-                    state.error = Some(error);
+                    state.error = Some(UpdateError::Download(error));
                 }
             });
             let _ = events.send(RuntimeEvent::Update(snapshot)).await;
@@ -236,6 +260,7 @@ impl UpdateService {
                         &profile,
                         &flags,
                     )
+                    .map_err(InstallError::Failed)
                 }
                 #[cfg(target_os = "windows")]
                 {
@@ -243,24 +268,27 @@ impl UpdateService {
                         &path,
                         &release.artifact.signature,
                         |path| {
-                            rotor_platform::installer::verify(
+                            if !rotor_platform::installer::matches_identity(
                                 path,
                                 rotor_common::native_app::PRODUCT_NAME,
                                 &release.version,
-                            )?;
+                            )? {
+                                return Err(InstallError::IdentityMismatch);
+                            }
                             rotor_platform::desktop::launch_update_installer(path, &profile, &flags)
+                                .map_err(InstallError::Failed)
                         },
                     )
                 }
             })
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| InstallError::Failed(error.to_string()))
             .and_then(|result| result);
             let snapshot = publish(&state, |state| match result {
                 Ok(()) => state.phase = UpdatePhase::HandedOff,
                 Err(error) => {
                     state.phase = UpdatePhase::Ready;
-                    state.error = Some(error);
+                    state.error = Some(UpdateError::Install(error));
                 }
             });
             let _ = events.send(RuntimeEvent::Update(snapshot)).await;
@@ -281,30 +309,28 @@ mod tests {
     use super::*;
     #[test]
     fn error_codes_distinguish_update_stages_and_ignore_cancellation() {
-        let mut snapshot = UpdateSnapshot {
-            phase: UpdatePhase::Failed,
-            error: Some("network unavailable\nrequest failed".into()),
-            ..Default::default()
-        };
-        assert_eq!(snapshot.error_code(), Some("E-UPD-001"));
-        snapshot.release = Some(Arc::new(Release {
-            version: "99.0.0".into(),
-            notes: String::new(),
-            artifact: rotor_updater::Artifact {
-                signature: String::new(),
-                url: String::new(),
-            },
-            target: String::new(),
-        }));
-        assert_eq!(snapshot.error_code(), Some("E-UPD-002"));
-        snapshot.phase = UpdatePhase::Ready;
-        assert_eq!(snapshot.error_code(), Some("E-UPD-003"));
-        snapshot.error = Some("Installer identity/version differs from the selected update".into());
-        assert_eq!(snapshot.error_code(), Some("E-UPD-004"));
-        for cancelled in ["Update download cancelled", "Update check cancelled"] {
-            snapshot.error = Some(cancelled.into());
-            assert_eq!(snapshot.error_code(), None);
+        let mut snapshot = UpdateSnapshot::default();
+        for (error, expected) in [
+            (UpdateError::Check("network".into()), Some("E-UPD-001")),
+            (
+                UpdateError::Download(DownloadError::Failed("network".into())),
+                Some("E-UPD-002"),
+            ),
+            (
+                UpdateError::Install(InstallError::Failed("network".into())),
+                Some("E-UPD-003"),
+            ),
+            (
+                UpdateError::Install(InstallError::IdentityMismatch),
+                Some("E-UPD-004"),
+            ),
+            (UpdateError::CheckCancelled, None),
+            (UpdateError::Download(DownloadError::Cancelled), None),
+        ] {
+            snapshot.error = Some(error);
+            assert_eq!(snapshot.error_code(), expected);
         }
+        assert!(snapshot.download_cancelled());
         snapshot.error = None;
         assert_eq!(snapshot.error_code(), None);
     }

@@ -39,6 +39,14 @@ fn string(buffer: &[u8], path: &str) -> Option<String> {
     String::from_utf16(&value[..end]).ok()
 }
 pub fn verify(path: &Path, product: &str, version: &str) -> Result<(), String> {
+    if matches_identity(path, product, version)? {
+        Ok(())
+    } else {
+        Err("Installer identity/version differs from the selected update".into())
+    }
+}
+
+pub fn matches_identity(path: &Path, product: &str, version: &str) -> Result<bool, String> {
     use std::os::windows::ffi::OsStrExt;
     let name = path
         .as_os_str()
@@ -71,10 +79,10 @@ pub fn verify(path: &Path, product: &str, version: &str) -> Result<(), String> {
         if string(&buffer, &format!("{prefix}\\ProductName")).as_deref() == Some(product)
             && string(&buffer, &format!("{prefix}\\ProductVersion")).as_deref() == Some(version)
         {
-            return Ok(());
+            return Ok(true);
         }
     }
-    Err("Installer identity/version differs from the selected update".into())
+    Ok(false)
 }
 
 #[cfg(test)]

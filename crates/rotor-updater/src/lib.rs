@@ -159,13 +159,37 @@ pub fn verify_file(path: &Path, signature: &str, public_key: &str) -> Result<(),
     verifier.finalize().map_err(|error| error.to_string())
 }
 
+#[derive(Clone, Debug)]
+pub enum InstallError {
+    IdentityMismatch,
+    Failed(String),
+}
+
+impl From<String> for InstallError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum DownloadError {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<String> for DownloadError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
 /// Hold the verified installer against modification/replacement until launch.
 #[cfg(target_os = "windows")]
 pub fn launch_verified_installer(
     path: &Path,
     signature: &str,
-    launch: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
+    launch: impl FnOnce(&Path) -> Result<(), InstallError>,
+) -> Result<(), InstallError> {
     with_verified_installer(path, signature, PUBLIC_KEY, launch)
 }
 
@@ -174,12 +198,14 @@ fn with_verified_installer(
     path: &Path,
     signature: &str,
     public_key: &str,
-    launch: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
+    launch: impl FnOnce(&Path) -> Result<(), InstallError>,
+) -> Result<(), InstallError> {
     use std::os::windows::fs::OpenOptionsExt;
     let path = path.canonicalize().map_err(|error| error.to_string())?;
     if path.extension().and_then(|extension| extension.to_str()) != Some("exe") {
-        return Err("Update installer must be an executable".into());
+        return Err(InstallError::Failed(
+            "Update installer must be an executable".into(),
+        ));
     }
     // FILE_SHARE_READ permits the loader, but excludes write and delete sharing.
     let guard = std::fs::OpenOptions::new()
@@ -198,7 +224,7 @@ pub async fn download(
     directory: &Path,
     cancelled: &CancellationToken,
     progress: impl Fn(DownloadProgress),
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, DownloadError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .https_only(true)
@@ -208,7 +234,9 @@ pub async fn download(
         .map_err(|error| error.to_string())?;
     let url = url::Url::parse(&release.artifact.url).map_err(|error| error.to_string())?;
     if url.scheme() != "https" {
-        return Err("Update artifacts require HTTPS".into());
+        return Err(DownloadError::Failed(
+            "Update artifacts require HTTPS".into(),
+        ));
     }
     download_with_client(release, directory, cancelled, progress, &client, PUBLIC_KEY).await
 }
@@ -222,15 +250,15 @@ async fn download_with_client(
     progress: impl Fn(DownloadProgress),
     client: &reqwest::Client,
     public_key: &str,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, DownloadError> {
     let version = semver::Version::parse(&release.version).map_err(|error| error.to_string())?;
     let extension = match release.target.as_str() {
         "windows-x86_64" => "exe",
         "darwin-aarch64" => "app.tar.gz",
-        _ => return Err("Unsupported update platform".into()),
+        _ => return Err(DownloadError::Failed("Unsupported update platform".into())),
     };
     if cancelled.is_cancelled() {
-        return Err("Update download cancelled".into());
+        return Err(DownloadError::Cancelled);
     }
     decode_signature(&release.artifact.signature, public_key)?;
     let url = url::Url::parse(&release.artifact.url).map_err(|error| error.to_string())?;
@@ -244,7 +272,7 @@ async fn download_with_client(
     let temporary_path = temporary.path().to_path_buf();
     let mut file =
         tokio::fs::File::from_std(temporary.reopen().map_err(|error| error.to_string())?);
-    let response = tokio::select! { _ = cancelled.cancelled() => return Err("Update download cancelled".into()), result = client
+    let response = tokio::select! { _ = cancelled.cancelled() => return Err(DownloadError::Cancelled), result = client
         .get(url)
         .send()
         => result.map_err(|error| error.without_url().to_string())? }
@@ -252,20 +280,20 @@ async fn download_with_client(
         .map_err(|error| error.without_url().to_string())?;
     let total = response.content_length();
     if total.is_some_and(|length| length > MAX_DOWNLOAD) {
-        return Err("Update is too large".into());
+        return Err(DownloadError::Failed("Update is too large".into()));
     }
     let mut downloaded = 0;
     let mut last_progress = std::time::Instant::now();
     let mut stream = response.bytes_stream();
     loop {
-        let chunk = tokio::select! { _ = cancelled.cancelled() => return Err("Update download cancelled".into()), chunk = stream.next() => chunk };
+        let chunk = tokio::select! { _ = cancelled.cancelled() => return Err(DownloadError::Cancelled), chunk = stream.next() => chunk };
         let Some(chunk) = chunk else {
             break;
         };
         let chunk = chunk.map_err(|error| error.to_string())?;
         downloaded += chunk.len() as u64;
         if downloaded > MAX_DOWNLOAD {
-            return Err("Update is too large".into());
+            return Err(DownloadError::Failed("Update is too large".into()));
         }
         file.write_all(&chunk)
             .await
@@ -279,7 +307,7 @@ async fn download_with_client(
     file.sync_all().await.map_err(|error| error.to_string())?;
     drop(file);
     if cancelled.is_cancelled() {
-        return Err("Update download cancelled".into());
+        return Err(DownloadError::Cancelled);
     }
     let checked = temporary_path.clone();
     let signature = release.artifact.signature.clone();
@@ -288,7 +316,7 @@ async fn download_with_client(
         .await
         .map_err(|error| error.to_string())??;
     if cancelled.is_cancelled() {
-        return Err("Update download cancelled".into());
+        return Err(DownloadError::Cancelled);
     }
     let destination = directory.join(format!("Rotor-{version}.{extension}"));
     temporary
@@ -402,9 +430,10 @@ mod tests {
         release.version = "3.1.0".into();
         let cancelled = CancellationToken::new();
         cancelled.cancel();
-        assert!(download(&release, &staging, &cancelled, |_| {})
-            .await
-            .is_err());
+        assert!(matches!(
+            download(&release, &staging, &cancelled, |_| {}).await,
+            Err(DownloadError::Cancelled)
+        ));
         assert!(!staging.exists());
         assert!(check("", "3.0.0", "windows-x86_64").await.is_err());
     }

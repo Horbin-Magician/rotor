@@ -26,4 +26,4 @@ pub use services::{
     LongCaptureStatus, OperationId, Overview, RuntimeEvent, ScreenRecordControl, ScreenRecordEvent,
     ScreenRecordLimit, ScreenRecordStatus, ServiceOptions, Services, SettingsCoordination,
 };
-pub use updates::{UpdatePhase, UpdateSnapshot};
+pub use updates::{UpdateError, UpdatePhase, UpdateSnapshot};
