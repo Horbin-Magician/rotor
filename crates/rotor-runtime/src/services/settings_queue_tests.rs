@@ -37,6 +37,244 @@ fn invalid_shortcut_feedback_uses_the_current_language_and_a_visible_field_name(
 }
 
 #[test]
+fn pin_shortcuts_validate_the_final_local_scope_only() {
+    let mut config = Config::from([
+        ("language".into(), "1".into()),
+        ("shortcut_search".into(), "Ctrl".into()),
+        ("shortcut_pinwin_copy".into(), "Ctrl".into()),
+        ("shortcut_pinwin_save".into(), "S".into()),
+    ]);
+    let mut swap = [
+        ("shortcut_pinwin_copy".into(), "S".into()),
+        ("shortcut_pinwin_save".into(), "control".into()),
+        ("shortcut_pinwin_hide".into(), "Ctrl + K  H".into()),
+    ];
+    normalize_shortcut_changes(&mut swap, &config).unwrap();
+    assert_eq!(swap[1].1, "Ctrl");
+    assert_eq!(swap[2].1, "control+KeyK KeyH");
+    for conflict in ["Ctrl Ctrl", "Control", "s", "S C"] {
+        let mut patch = [("shortcut_pinwin_close".into(), conflict.into())];
+        let error = normalize_shortcut_changes(&mut patch, &config).unwrap_err();
+        assert!(error.contains("贴图快捷键"));
+    }
+    config.insert("shortcut_pinwin_save".into(), "Ctrl".into());
+    normalize_shortcut_changes(&mut patch("unrelated"), &config).unwrap();
+}
+
+#[test]
+fn modifier_taps_cannot_run_a_global_and_pin_action_on_the_same_release() {
+    let (_directory, _config, services, _events) = setup();
+    let mut config = services.settings();
+    config.insert("shortcut_search".into(), "Ctrl Ctrl".into());
+    let mut pin = [("shortcut_pinwin_save".into(), "Control".into())];
+    assert!(normalize_shortcut_changes(&mut pin, &config).is_err());
+    config.extend(pin);
+    let mut global = [("shortcut_search".into(), "Ctrl".into())];
+    assert!(normalize_shortcut_changes(&mut global, &config).is_err());
+    config.insert("shortcut_pinwin_save_enabled".into(), "false".into());
+    assert!(normalize_shortcut_changes(&mut global, &config).is_ok());
+}
+
+#[test]
+fn global_shortcut_validation_precedes_coordination_and_disk_writes() {
+    let (directory, _config, services, events) = setup();
+    let actions = r#"[{"id":"test","name":"test","shortcut":"Ctrl+K Ctrl+S","command":"test","future":{"x":1}}]"#;
+    let initial = services
+        .save_settings(vec![
+            ("shortcut_search".into(), "Ctrl".into()),
+            ("shortcut_screenshot".into(), "Ctrl+K Ctrl+T".into()),
+            ("quick_actions".into(), actions.into()),
+        ])
+        .unwrap();
+    let RuntimeEvent::SettingsSaved {
+        id,
+        result: Ok(before),
+    } = events.recv_blocking().unwrap()
+    else {
+        panic!("shared sequence prefixes must be accepted");
+    };
+    assert_eq!(id, initial);
+    let saved: serde_json::Value = serde_json::from_str(&before["quick_actions"]).unwrap();
+    assert_eq!(saved[0]["future"]["x"], 1);
+    assert_eq!(saved[0]["shortcut"], "control+KeyK control+KeyS");
+    for coordinated in [false, true] {
+        if coordinated {
+            services.coordinate_shortcuts();
+        }
+        for (key, value) in [
+            ("shortcut_translate_input", "Control"),
+            ("shortcut_search", "Ctrl+K"),
+            ("shortcut_translate_input", "Ctrl+K Ctrl+S"),
+            (
+                "quick_actions",
+                r#"[{"id":"test","name":"test","shortcut":"Ctrl Ctrl","command":"test"}]"#,
+            ),
+        ] {
+            let submitted = services
+                .save_settings_coalesced(vec![
+                    (key.into(), value.into()),
+                    ("fixture_value".into(), "must not commit".into()),
+                ])
+                .unwrap();
+            let RuntimeEvent::SettingsSaved { id, result: Err(_) } =
+                events.recv_blocking().unwrap()
+            else {
+                panic!("a conflict must fail before any coordination request");
+            };
+            assert_eq!(id, submitted);
+            assert_eq!(services.settings_snapshot(), before);
+        }
+    }
+    assert_eq!(
+        ConfigService::load_from(directory.path())
+            .unwrap()
+            .get_all(),
+        *before
+    );
+}
+
+#[test]
+fn unrelated_changes_ignore_invalid_global_shortcuts_and_preserve_unknown_keys() {
+    let config = Config::from([
+        ("shortcut_search".into(), "Ctrl".into()),
+        ("shortcut_screenshot".into(), "Ctrl Ctrl".into()),
+        ("quick_actions".into(), "invalid".into()),
+    ]);
+    for key in [
+        "theme",
+        "shortcut_future",
+        "shortcut_pinwin_future",
+        "shortcut_future_enabled",
+        "shortcut_pinwin_future_enabled",
+        "quick_actions_enabled",
+        "shortcut_search_enabled_enabled",
+    ] {
+        let mut changes = [(key.to_owned(), "  future data  ".to_owned())];
+        assert!(normalize_shortcut_changes(&mut changes, &config)
+            .unwrap()
+            .is_none());
+        assert_eq!(changes[0].1, "  future data  ");
+    }
+    let mut pin = [("shortcut_pinwin_copy".into(), "Ctrl".into())];
+    assert!(normalize_shortcut_changes(&mut pin, &config)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn disabled_shortcuts_retain_invalid_or_conflicting_bindings_until_reenabled() {
+    let (_directory, _config, services, events) = setup();
+    let original = services.settings();
+    for (key, other, global) in [
+        ("shortcut_search", "shortcut_screenshot", true),
+        ("shortcut_pinwin_save", "shortcut_pinwin_copy", false),
+    ] {
+        let flag = format!("{key}_enabled");
+        let mut malformed = original.clone();
+        malformed.insert(key.into(), "Ctrl+".into());
+        let mut disable = [(flag.clone(), "false".into())];
+        let candidate = normalize_shortcut_changes(&mut disable, &malformed).unwrap();
+        assert_eq!(candidate.is_some(), global);
+        malformed.extend(disable);
+        let mut enable = [(flag.clone(), "true".into())];
+        assert!(normalize_shortcut_changes(&mut enable, &malformed).is_err());
+
+        let disabled = services
+            .save_settings(vec![
+                (flag.clone(), "false".into()),
+                (other.into(), original[key].clone()),
+            ])
+            .unwrap();
+        let RuntimeEvent::SettingsSaved {
+            id,
+            result: Ok(saved),
+        } = events.recv_blocking().unwrap()
+        else {
+            panic!("a disabled shortcut must release its key");
+        };
+        assert_eq!(id, disabled);
+        assert_eq!(saved[key], original[key]);
+        assert_eq!(saved[other], original[key]);
+        assert_eq!(saved[&flag], "false");
+
+        let rejected = services.save_settings(enable.to_vec()).unwrap();
+        let RuntimeEvent::SettingsSaved { id, result: Err(_) } = events.recv_blocking().unwrap()
+        else {
+            panic!("re-enabling must detect a conflict");
+        };
+        assert_eq!(id, rejected);
+        assert_eq!(services.settings_snapshot(), saved);
+        let enabled = services
+            .save_settings(vec![
+                (other.into(), original[other].clone()),
+                (flag.clone(), "true".into()),
+            ])
+            .unwrap();
+        let RuntimeEvent::SettingsSaved {
+            id,
+            result: Ok(saved),
+        } = events.recv_blocking().unwrap()
+        else {
+            panic!("re-enabling after releasing the key must succeed");
+        };
+        assert_eq!(id, enabled);
+        assert_eq!(saved[&flag], "true");
+        assert_eq!(saved[key], original[key]);
+    }
+}
+
+#[test]
+fn global_shortcut_toggle_alone_coordinates_registration_and_keeps_the_saved_key() {
+    use crate::shortcuts::{bindings, ShortcutAction};
+    let (directory, _config, services, events) = setup();
+    services.coordinate_shortcuts();
+    let original = services.settings()["shortcut_search"].clone();
+    for enabled in [false, true] {
+        let id = services
+            .save_settings(vec![(
+                "shortcut_search_enabled".into(),
+                enabled.to_string(),
+            )])
+            .unwrap();
+        let RuntimeEvent::SettingsCoordination(SettingsCoordination::Prepare {
+            id: prepared,
+            candidate,
+            reply,
+        }) = events.recv_blocking().unwrap()
+        else {
+            panic!("a global toggle must coordinate registration");
+        };
+        assert_eq!(prepared, id);
+        assert_eq!(candidate["shortcut_search"], original);
+        assert_eq!(
+            bindings(&candidate, true)
+                .unwrap()
+                .iter()
+                .any(|binding| binding.action == ShortcutAction::Search),
+            enabled
+        );
+        reply.send(Ok(())).unwrap();
+        let RuntimeEvent::SettingsCoordination(SettingsCoordination::Finish {
+            id: finished,
+            committed: true,
+            reply,
+        }) = events.recv_blocking().unwrap()
+        else {
+            panic!("the toggle must commit before its receipt");
+        };
+        assert_eq!(finished, id);
+        reply.send(Ok(())).unwrap();
+        assert!(matches!(events.recv_blocking().unwrap(),
+            RuntimeEvent::SettingsSaved { id: saved, result: Ok(_) } if saved == id));
+        let stored = ConfigService::load_from(directory.path())
+            .unwrap()
+            .get_all();
+        assert_eq!(stored["shortcut_search"], original);
+        assert_eq!(stored["shortcut_search_enabled"], enabled.to_string());
+    }
+}
+
+#[test]
 fn rapid_fields_share_one_receipt_and_keep_latest_values() {
     let (_directory, config, services, events) = setup();
     let hold = lock(&config);
@@ -334,6 +572,17 @@ fn local_shortcut_validation_is_atomic_and_allows_explicit_disabling() {
                 .unwrap()
         })
     };
+    assert!(matches!(
+        receive(),
+        RuntimeEvent::SettingsSaved { result: Err(_), .. }
+    ));
+    assert_eq!(services.settings(), before);
+    services
+        .save_settings_coalesced(vec![
+            ("shortcut_pinwin_save".into(), "Enter S".into()),
+            ("fixture_value".into(), "must not commit".into()),
+        ])
+        .unwrap();
     assert!(matches!(
         receive(),
         RuntimeEvent::SettingsSaved { result: Err(_), .. }

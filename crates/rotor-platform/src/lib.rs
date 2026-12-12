@@ -12,6 +12,7 @@ pub mod cursor;
 pub mod desktop;
 #[cfg(target_os = "windows")]
 pub mod installer;
+pub mod modifier_taps;
 pub mod monitor;
 pub mod overlay;
 pub mod selection;

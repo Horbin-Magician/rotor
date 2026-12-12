@@ -212,46 +212,55 @@ pub(crate) fn dispatch_command(command: Command, cx: &mut App) {
         return;
     }
     let started = match command {
-        Command::Shortcut { pressed_at, .. } => pressed_at,
+        Command::Shortcut { press, .. } => press.at,
         _ => std::time::Instant::now(),
     };
-    let command = match command {
-        Command::Shortcut {
-            key, generation, ..
-        } if cx.global::<ShellState>().services.is_shortcut_recording() => {
-            Command::RecordedShortcut { key, generation }
-        }
-        other => other,
-    };
-    if let Command::RecordedShortcut { key, generation } = command {
-        if let Some(value) = cx
-            .global::<ShellState>()
-            .system
-            .shortcut_label(key, generation)
-            && let Some((handle, view)) = cx.global::<ShellState>().settings()
+    if let Command::RecordedShortcut {
+        key,
+        generation,
+        session,
+    } = command
+    {
+        let state = cx.global::<ShellState>();
+        if state.system.accept_recording(generation, session)
+            && let Some((handle, view)) = state.settings()
         {
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = view.update(cx, |view, cx| {
-                    view.receive_recorded_shortcut(value, window, cx)
+                    view.receive_recorded_shortcut(key, window, cx)
                 });
             });
         }
         return;
     }
-    let command = if let Command::Shortcut {
-        key, generation, ..
-    } = command
-    {
-        if cx
-            .global::<ShellState>()
-            .services
-            .shortcut_recording_flag()
-            .quiet(std::time::Instant::now())
-        {
-            return;
-        }
+    let command = if let Command::Shortcut { press, generation } = command {
         use rotor_runtime::shortcuts::ShortcutAction;
-        match cx.global::<ShellState>().system.resolve(key, generation) {
+        let system = &mut cx.global_mut::<ShellState>().system;
+        let action = system.resolve(press, generation);
+        if let Some(deadline) = system.sequence_deadline() {
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .await;
+                cx.update(|cx| {
+                    if cx.try_global::<ShellState>().is_some() {
+                        cx.global_mut::<ShellState>()
+                            .system
+                            .expire_sequence(deadline);
+                    }
+                });
+            })
+            .detach();
+        }
+        let action = match action {
+            Ok(action) => action,
+            Err(error) => {
+                log::warn!("Shortcut: {error}");
+                crate::publish_warning(error, cx);
+                return;
+            }
+        };
+        match action {
             Some(ShortcutAction::Settings) => Command::ShowSettings,
             Some(ShortcutAction::Search) => Command::ShowSearch,
             Some(ShortcutAction::Capture) => Command::Capture,

@@ -1,6 +1,6 @@
 use std::{collections::HashSet, error::Error, fmt, process::Command, str::FromStr};
 
-use global_hotkey::hotkey::HotKey as Shortcut;
+use crate::shortcuts::{Shortcut, ShortcutSet};
 use rotor_common::DEFAULT_QUICK_ACTIONS;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,7 @@ fn default_enabled() -> bool {
 
 pub fn normalize_actions(actions: Vec<QuickAction>) -> Result<Vec<QuickAction>, QuickActionError> {
     let mut ids = HashSet::new();
+    let mut shortcuts = ShortcutSet::default();
     let mut normalized = Vec::with_capacity(actions.len());
 
     for mut action in actions {
@@ -58,46 +59,34 @@ pub fn normalize_actions(actions: Vec<QuickAction>) -> Result<Vec<QuickAction>, 
         }
 
         if action.enabled {
-            action.shortcut = Shortcut::from_str(&action.shortcut)
-                .map_err(|error| QuickActionError::InvalidShortcut {
+            let shortcut = Shortcut::from_str(&action.shortcut).map_err(|message| {
+                QuickActionError::InvalidShortcut {
                     id: action.id.clone(),
                     shortcut: action.shortcut.clone(),
-                    message: error.to_string(),
-                })?
-                .to_string();
+                    message,
+                }
+            })?;
+            action.shortcut = shortcut.to_string();
+            if let Err(other) = shortcuts.insert(shortcut) {
+                return Err(if shortcut == other {
+                    QuickActionError::DuplicateShortcut {
+                        id: action.id,
+                        shortcut: action.shortcut,
+                    }
+                } else {
+                    QuickActionError::InvalidShortcut {
+                        id: action.id,
+                        shortcut: action.shortcut,
+                        message: format!("conflicts with shortcut “{other}”"),
+                    }
+                });
+            }
         }
 
         normalized.push(action);
     }
 
-    parse_shortcuts(&normalized)?;
     Ok(normalized)
-}
-
-fn parse_shortcuts(actions: &[QuickAction]) -> Result<Vec<(String, Shortcut)>, QuickActionError> {
-    let mut shortcut_ids = HashSet::new();
-    let mut shortcuts = Vec::new();
-
-    for action in actions.iter().filter(|action| action.enabled) {
-        let shortcut = Shortcut::from_str(&action.shortcut).map_err(|error| {
-            QuickActionError::InvalidShortcut {
-                id: action.id.clone(),
-                shortcut: action.shortcut.clone(),
-                message: error.to_string(),
-            }
-        })?;
-
-        if !shortcut_ids.insert(shortcut.id()) {
-            return Err(QuickActionError::DuplicateShortcut {
-                id: action.id.clone(),
-                shortcut: shortcut.to_string(),
-            });
-        }
-
-        shortcuts.push((action.id.clone(), shortcut));
-    }
-
-    Ok(shortcuts)
 }
 
 #[derive(Debug)]
@@ -214,6 +203,25 @@ mod tests {
     }
 
     #[test]
+    fn quick_shortcuts_allow_shared_prefixes_and_skip_disabled_actions() {
+        let mut actions = vec![
+            action("one", "Option Alt", true),
+            action("two", "Ctrl+K Ctrl+S", true),
+            action("three", "Ctrl+K Ctrl+T", true),
+            action("four", "", false),
+            action("five", "Ctrl+K", false),
+        ];
+        let normalized = normalize_actions(actions.clone()).unwrap();
+        assert_eq!(normalized[0].shortcut, "Alt Alt");
+        assert_eq!(normalized[1].shortcut, "control+KeyK control+KeyS");
+        assert!(normalized[3].shortcut.is_empty());
+        actions[4].enabled = true;
+        assert!(normalize_actions(actions.clone()).is_err());
+        actions[4].shortcut = "Alt".into();
+        assert!(normalize_actions(actions).is_err());
+    }
+
+    #[test]
     fn disabled_actions_keep_unregistered_shortcuts_and_normalize_text() {
         let actions = normalize_actions(vec![
             action(" one ", "Ctrl+Shift+T", true),
@@ -223,7 +231,7 @@ mod tests {
         assert_eq!(actions[0].id, "one");
         assert_eq!(actions[0].name, "Test");
         assert_eq!(actions[0].command, "echo test");
-        assert_eq!(parse_shortcuts(&actions).unwrap().len(), 1);
+        assert!(!actions[1].enabled);
         assert_eq!(actions[1].shortcut, "not-a-shortcut");
     }
 }

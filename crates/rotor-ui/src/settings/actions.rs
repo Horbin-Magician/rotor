@@ -1,5 +1,6 @@
 use super::action_change::{ActionChange, plan_action_change};
 use super::*;
+#[cfg(test)]
 use crate::shortcut::recorded_key;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonCustomVariant;
@@ -30,7 +31,7 @@ fn action_icon_button(button: Button, danger: bool, cx: &App) -> Button {
         )
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) enum Recording {
     Setting(&'static str),
     Action(String),
@@ -106,98 +107,6 @@ impl SettingsView {
                 input.marked_text_range(window, cx).is_some()
             })
         })
-    }
-    pub(super) fn start_recording(
-        &mut self,
-        target: Recording,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.controls_locked() {
-            return;
-        }
-        self.recording = Some(target);
-        self.services.set_shortcut_recording(true);
-        self.focus.focus(window, cx);
-        self.message = self
-            .t(
-                "请按快捷键；全局录制按 Esc 取消",
-                "Press a shortcut; Esc cancels global recording",
-            )
-            .into();
-        cx.notify();
-    }
-    pub(super) fn record_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(target) = self.recording.clone() else {
-            return;
-        };
-        let local =
-            matches!(&target, Recording::Setting(key) if key.starts_with("shortcut_pinwin_"));
-        if event.keystroke.key == "escape"
-            && !local
-            && !event.keystroke.modifiers.control
-            && !event.keystroke.modifiers.alt
-            && !event.keystroke.modifiers.platform
-        {
-            self.recording = None;
-            self.services.set_shortcut_recording(false);
-            self.message.clear();
-            cx.notify();
-            cx.stop_propagation();
-            return;
-        }
-        match recorded_key(&event.keystroke, local) {
-            Ok(Some(value)) => {
-                self.receive_recorded_shortcut(value, window, cx);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                self.message = error;
-                cx.notify();
-            }
-        }
-        cx.stop_propagation();
-    }
-    pub fn receive_recorded_shortcut(
-        &mut self,
-        value: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(target) = self.recording.take() else {
-            return;
-        };
-        self.services.set_shortcut_recording(false);
-        let setting_key = match &target {
-            Recording::Setting(key) => Some(*key),
-            Recording::Action(_) => None,
-        };
-        let field = match target {
-            Recording::Setting(key) => self
-                .fields
-                .iter()
-                .find(|field| field.key == key)
-                .map(|field| field.state.clone()),
-            Recording::Action(id) => self
-                .actions
-                .iter()
-                .find(|action| action.id == id)
-                .map(|action| action.shortcut.clone()),
-        };
-        if let Some(field) = field {
-            field.update(cx, |field, cx| field.set_value(value, window, cx));
-        }
-        if let Some(key) = setting_key {
-            self.observe_field(key, true, window, cx);
-        } else {
-            self.flush_actions(window, cx);
-        }
-        cx.notify();
     }
     pub(super) fn sync_saved_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_keys.iter().any(|key| key == "quick_actions")
@@ -337,8 +246,7 @@ impl SettingsView {
             return;
         }
         self.editing_action = None;
-        self.recording = None;
-        self.services.set_shortcut_recording(false);
+        self.cancel_recording(cx);
         self.flush_actions(window, cx);
         self.focus.focus(window, cx);
         cx.notify();
@@ -459,7 +367,10 @@ impl SettingsView {
 
     fn action_description(&self, action: &ActionFields, cx: &App) -> Div {
         let colors = appearance::palette(cx);
-        let shortcut = crate::shortcut::display_label(&action.shortcut.read(cx).value());
+        let shortcut = crate::shortcut::effective_label(
+            &action.shortcut.read(cx).value(),
+            self.development_shortcuts,
+        );
         let name = div()
             .min_w_0()
             .truncate()
@@ -598,45 +509,83 @@ impl SettingsView {
     }
 
     fn action_shortcut(&self, index: usize, action: &ActionFields, cx: &mut Context<Self>) -> Div {
-        let disabled = self.controls_locked();
-        let record_id = action.id.clone();
-        let clear_shortcut = action.shortcut.clone();
-        let record = appearance::control_button(appearance::button(("record-action", index)), cx)
-            .label(if matches!(&self.recording, Some(Recording::Action(target)) if target == &record_id) {
-                self.t("请按快捷键…", "Press a shortcut…").to_owned()
-            } else { crate::shortcut::display_label(&action.shortcut.read(cx).value()) })
-            .accessibility_label(self.t("快捷键", "Shortcut"))
-            .tooltip(self.t("点击录制快捷键，Esc 取消", "Click to record a shortcut; Esc cancels"))
-            .disabled(disabled)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.start_recording(Recording::Action(record_id.clone()), window, cx)
-            }));
-        let clear =
-            appearance::quiet_button(appearance::button(("clear-action-shortcut", index)), cx)
-                .icon(IconName::Close)
-                .accessibility_label(self.t("清除快捷键", "Clear shortcut"))
-                .tooltip(self.t("清除快捷键", "Clear shortcut"))
-                .disabled(disabled || action.shortcut.read(cx).value().is_empty())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    clear_shortcut.update(cx, |input, cx| input.set_value("", window, cx));
-                    this.schedule_action_save(window, cx);
-                }));
+        let label = self.t("快捷键", "Shortcut");
         appearance::control_row(
-            self.t("快捷键", "Shortcut"),
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(record))
-                .child(clear),
+            label,
+            self.shortcut_control(
+                ("record-action", index),
+                label,
+                Recording::Action(action.id.clone()),
+                &action.shortcut.read(cx).value(),
+                cx,
+            ),
         )
+    }
+
+    pub(super) fn apply_shortcut(
+        &mut self,
+        target: Recording,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            Recording::Setting(key) => {
+                let Some(field) = self.fields.iter().find(|field| field.key == key) else {
+                    return;
+                };
+                field
+                    .state
+                    .update(cx, |field, cx| field.set_value(value, window, cx));
+                self.observe_field(key, true, window, cx);
+            }
+            Recording::Action(id) => {
+                let Some(action) = self.actions.iter_mut().find(|action| action.id == id) else {
+                    return;
+                };
+                // An enabled action requires a shortcut. Submit both edits together.
+                if value.is_empty() {
+                    action.enabled = false;
+                }
+                action
+                    .shortcut
+                    .update(cx, |field, cx| field.set_value(value, window, cx));
+                self.flush_actions(window, cx);
+            }
+        }
+        cx.notify();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::recorded_key;
+    use super::{RuntimeEvent, SettingsView, recorded_key};
+    use gpui::{Entity, VisualTestContext};
     use gpui_kit::Keystroke;
+    use std::time::{Duration, Instant};
+
+    fn receive_save(
+        view: &Entity<SettingsView>,
+        cx: &mut VisualTestContext,
+        mut next: impl FnMut() -> Option<RuntimeEvent>,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(Instant::now() < deadline, "settings receipt timed out");
+            if let Some(event) = next() {
+                let saved = matches!(&event, RuntimeEvent::SettingsSaved { .. });
+                cx.update(|window, cx| {
+                    view.update(cx, |view, cx| view.handle_event(event, window, cx))
+                });
+                if saved {
+                    break;
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
     #[test]
     fn action_edits_autosave_without_replacing_the_editor() {
         use super::*;
@@ -644,10 +593,7 @@ mod tests {
         use gpui_kit::component::Root;
         use rotor_common::ConfigService;
         use rotor_runtime::{ServiceOptions, Services};
-        use std::{
-            sync::Mutex,
-            time::{Duration, Instant},
-        };
+        use std::sync::Mutex;
 
         let profile = tempfile::tempdir().unwrap();
         let config = ConfigService::load_from(profile.path()).unwrap();
@@ -668,30 +614,13 @@ mod tests {
             Root::new(settings, window, cx)
         });
         let view = view.unwrap();
-        let receive_save = |cx: &mut gpui::VisualTestContext| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                assert!(Instant::now() < deadline, "settings receipt timed out");
-                if let Ok(event) = events.try_recv() {
-                    let saved = matches!(&event, RuntimeEvent::SettingsSaved { .. });
-                    cx.update(|window, cx| {
-                        view.update(cx, |view, cx| view.handle_event(event, window, cx))
-                    });
-                    if saved {
-                        break;
-                    }
-                } else {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-        };
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.add_action(window, cx);
                 assert!(view.pending.is_some());
             })
         });
-        receive_save(cx);
+        receive_save(&view, cx, || events.try_recv().ok());
         let (id, name) = view.read_with(cx, |view, _| {
             let action = view.actions.last().unwrap();
             assert_eq!(view.editing_action.as_ref(), Some(&action.id));
@@ -706,7 +635,7 @@ mod tests {
         cx.run_until_parked();
         cx.executor().advance_clock(Duration::from_millis(400));
         cx.run_until_parked();
-        receive_save(cx);
+        receive_save(&view, cx, || events.try_recv().ok());
         assert!(
             services
                 .quick_actions()
@@ -719,6 +648,140 @@ mod tests {
             assert_eq!(view.actions.last().unwrap().name, name);
         });
         services.shutdown();
+    }
+
+    #[gpui::test]
+    fn disabled_shortcuts_keep_their_binding_and_can_be_edited_before_enabling(
+        app: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        use gpui::AppContext;
+        use gpui_kit::component::Root;
+        use rotor_common::{ConfigService, config::shortcut_enabled};
+        use rotor_runtime::ServiceOptions;
+
+        let profile = tempfile::tempdir().unwrap();
+        let mut config = ConfigService::load_from(profile.path()).unwrap();
+        let key = "shortcut_pinwin_close";
+        config.set(key.into(), "F9".into()).unwrap();
+        let (services, events) = Services::new(
+            Arc::new(std::sync::Mutex::new(config)),
+            None,
+            ServiceOptions { index_files: false },
+        )
+        .unwrap();
+        let services = Arc::new(services);
+        app.update(gpui_kit::component::init);
+        let mut view = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let settings = cx.new(|cx| {
+                let mut settings =
+                    SettingsView::new(services.settings(), services.clone(), window, cx);
+                settings.section = Section::Pin;
+                settings
+            });
+            view = Some(settings.clone());
+            Root::new(settings, window, cx)
+        });
+        let view = view.unwrap();
+        // The last item toggles activation. Restore and clear only change the binding.
+        for (keys, enabled, binding) in [
+            ("up enter", false, "F9"),
+            ("down down enter", false, "Escape"),
+            ("up enter", true, "Escape"),
+            ("up enter", false, "Escape"),
+            ("down enter", false, ""),
+            ("up enter", true, ""),
+            // Empty and enabled: keyboard navigation skips Disable and reaches Restore.
+            ("up enter", true, "Escape"),
+        ] {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let button = cx
+                .debug_bounds("shortcut-options-shortcut_pinwin_close")
+                .unwrap();
+            cx.simulate_click(button.center(), Default::default());
+            cx.simulate_keystrokes(keys);
+            receive_save(&view, cx, || events.try_recv().ok());
+            let saved = ConfigService::load_from(profile.path()).unwrap().get_all();
+            assert_eq!(shortcut_enabled(&saved, key), enabled);
+            assert_eq!(saved[key], binding);
+        }
+        services.shutdown();
+    }
+
+    #[test]
+    fn shortcut_changes_persist_and_clearing_an_action_also_disables_it() {
+        use super::*;
+        use gpui::AppContext;
+        use gpui_kit::component::Root;
+        use rotor_common::ConfigService;
+        use rotor_runtime::ServiceOptions;
+
+        let profile = tempfile::tempdir().unwrap();
+        let mut config = ConfigService::load_from(profile.path()).unwrap();
+        config
+            .set("shortcut_pinwin_close".into(), "F9".into())
+            .unwrap();
+        let (services, _events) = Services::new(
+            Arc::new(std::sync::Mutex::new(config)),
+            None,
+            ServiceOptions { index_files: false },
+        )
+        .unwrap();
+        let services = Arc::new(services);
+        let mut actions = services.quick_actions().unwrap();
+        assert!(actions[0].enabled);
+        let mut app = gpui::TestAppContext::single();
+        app.update(gpui_kit::component::init);
+        let mut view = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let settings =
+                cx.new(|cx| SettingsView::new(services.settings(), services.clone(), window, cx));
+            view = Some(settings.clone());
+            Root::new(settings, window, cx)
+        });
+        let view = view.unwrap();
+        for (section, button, keys) in [
+            (
+                Section::Pin,
+                "shortcut-options-shortcut_pinwin_close",
+                "down down enter",
+            ),
+            (
+                Section::General,
+                "shortcut-options-shortcut_search",
+                "down enter",
+            ),
+            (
+                Section::Quick,
+                "action-shortcut-options-terminal",
+                "down enter",
+            ),
+        ] {
+            view.update(cx, |view, cx| {
+                view.section = section;
+                view.editing_action = Some(actions[0].id.clone());
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let button = cx.debug_bounds(button).expect(button);
+            cx.simulate_click(button.center(), Default::default());
+            cx.simulate_keystrokes(keys);
+        }
+        view.read_with(cx, |view, _| {
+            assert!(view.pending.is_some());
+            assert!(!view.manual_failed);
+        });
+        assert!(services.finish_shutdown().settings_drained);
+        let saved = ConfigService::load_from(profile.path()).unwrap().get_all();
+        assert_eq!(saved["shortcut_pinwin_close"], "Escape");
+        assert_eq!(saved["shortcut_search"], "");
+        actions[0].enabled = false;
+        actions[0].shortcut.clear();
+        assert_eq!(
+            rotor_runtime::quick::actions_from_config(&saved).unwrap(),
+            actions
+        );
     }
 
     #[test]

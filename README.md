@@ -45,9 +45,26 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 All application and shared crates live under `crates/`; models and icons are under `assets/`. `xtask/` owns versioning, staging, packaging and signature verification; `native/` contains distribution recipes.
 
-The default development identity uses `.rotor-dev` and adds Alt to stored global shortcuts, keeping its namespace separate from the production `.rotor` profile. `--data-dir` or `ROTOR_DATA_DIR` selects an explicit profile. Production identity is enabled with the `production` feature.
+The default development identity uses `.rotor-dev`. The `production` feature selects the production identity and its `.rotor` profile. `--data-dir` or `ROTOR_DATA_DIR` selects an explicit profile.
 
 Development builds, including `cargo build --release`, fall back to this checkout's `assets/` when no deployed assets are found. This lookup is independent of the working directory. `--resource-dir` or `ROTOR_RESOURCE_DIR` explicitly overrides the resource root. Production builds require deployed assets (or an explicit override) and never fall back to the build checkout; use the staging commands below when distributing the app.
+
+## Keyboard shortcuts
+
+In Settings, click a shortcut to record it. Press `Esc` to cancel.
+
+- Press one combination and wait 1.2 seconds to save it, or press a second combination within that time, such as `Ctrl+K` then `Ctrl+S`.
+- To use a modifier alone, press and release it within 300 ms. For a double tap, tap the same modifier again within 400 ms.
+- Disable a built-in shortcut to keep its keys for later. Re-enabling it checks for conflicts again. Use **…** to clear a binding, restore a default or assign `Esc` to a pin action. Clearing a quick action's shortcut disables the action.
+- On Windows, record `PrintScreen` or select it from the menu for a global shortcut. Windows or another app may already reserve it.
+
+Global shortcuts include quick actions. Pins have a separate set. Within each set, enabled shortcuts cannot duplicate another shortcut or serve as its first step. Assign taps on a given modifier to just one set so a single release cannot trigger two actions.
+
+Rotor checks global modifier taps only when needed and records no typed text. Very brief taps may be missed. On Windows, mouse movement can interrupt a tap.
+
+A global sequence reserves its second combination only briefly after the first. Press `Esc` to cancel. On Windows, ordinary keys typed in other apps may not interrupt the sequence.
+
+Settings shows the keys to press. Development builds add Alt (Option on macOS) only to the first combination of a global shortcut. Modifier taps stay unchanged. Pass `--production-shortcuts` to use the stored keys without changing profiles.
 
 | Action | Stored Windows shortcut | Effective development shortcut |
 |---|---|---|
@@ -56,7 +73,9 @@ Development builds, including `cargo build --release`, fall back to this checkou
 | Selection translation | Ctrl+Shift+D | Ctrl+Alt+Shift+D |
 | Input translation | Ctrl+Shift+W | Ctrl+Alt+Shift+W |
 
-Development Settings uses Ctrl+Alt+Shift+G. Pin-local defaults are S to save, Enter to copy, H to hide and Escape to close; text editing has its own confirmation/cancellation behavior.
+On macOS, the stored shortcuts above use Cmd+Shift+F/S/D/W. Selection translation copies with Cmd+C.
+
+In development mode, Ctrl+Alt+Shift+G opens Settings. Pin defaults are S to save, Enter to copy, H to hide and Esc to close. Text editing handles confirmation and cancellation separately.
 
 ## Build a native package
 

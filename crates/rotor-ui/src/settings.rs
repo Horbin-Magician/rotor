@@ -26,6 +26,8 @@ mod general;
 mod logo;
 mod motion;
 mod overview;
+mod recording;
+pub use recording::SettingsRecordingChanged;
 mod search;
 #[cfg(test)]
 mod tests;
@@ -92,6 +94,8 @@ pub struct SettingsView {
     actions: Vec<actions::ActionFields>,
     editing_action: Option<String>,
     recording: Option<actions::Recording>,
+    recorder: recording::Recorder,
+    development_shortcuts: bool,
     pending_keys: Vec<String>,
     pending_run: Option<OperationId>,
     focus: FocusHandle,
@@ -369,16 +373,8 @@ impl SettingsView {
             .map(|action| actions::ActionFields::new(action, window, cx))
             .collect();
         let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && this.recording.take().is_some() {
-                this.services.set_shortcut_recording(false);
-                if this.manual_failed || this.autosave.has_failures() {
-                    this.saved_feedback();
-                } else {
-                    this.message.clear();
-                }
-                cx.notify();
-            }
             if !window.is_window_active() {
+                this.cancel_recording(cx);
                 this.observe_all_fields(false, window, cx);
             }
         });
@@ -408,6 +404,8 @@ impl SettingsView {
             actions,
             editing_action: None,
             recording: None,
+            recorder: Default::default(),
+            development_shortcuts: !rotor_common::native_app::PRODUCTION,
             pending_keys: Vec::new(),
             pending_run: None,
             focus: cx.focus_handle(),
@@ -958,11 +956,9 @@ impl Render for SettingsView {
                 }),
             )
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                if this.recording.take().is_some() {
-                    this.services.set_shortcut_recording(false);
-                    cx.notify();
-                }
+                this.cancel_recording(cx);
             }))
+            .on_modifiers_changed(cx.listener(Self::record_modifiers))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.record_key(event, window, cx)
             }))

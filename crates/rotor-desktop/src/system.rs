@@ -1,10 +1,14 @@
+mod gestures;
 use async_channel::{Receiver, Sender};
+use gestures::{Gestures, Press, needs_observer, permanent, prefix};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use rotor_common::Settings;
+use rotor_platform::modifier_taps::Observer;
 use rotor_runtime::{
     OperationId,
     shortcuts::{
-        self, HotkeyBackend, ShortcutAction, ShortcutBinding, ShortcutDebounce, ShortcutTransaction,
+        self, HotkeyBackend, Shortcut, ShortcutAction, ShortcutBinding, ShortcutDebounce,
+        ShortcutTransaction,
     },
 };
 use std::{
@@ -27,13 +31,13 @@ pub enum Command {
     Capture,
     Quit,
     Shortcut {
-        key: u32,
+        press: Press,
         generation: u64,
-        pressed_at: Instant,
     },
     RecordedShortcut {
-        key: u32,
+        key: Shortcut,
         generation: u64,
+        session: u64,
     },
 }
 const CONTROLS: [(u8, Command); 6] = [
@@ -140,12 +144,27 @@ struct ActiveBindings {
     bindings: Vec<ShortcutBinding>,
 }
 impl ActiveBindings {
+    fn native_key(&self, id: u32) -> Option<HotKey> {
+        use global_hotkey::hotkey::Code;
+        self.bindings
+            .iter()
+            .find_map(|binding| match binding.key {
+                Shortcut::Sequence(_, b) if b.id() == id => Some(b),
+                key => prefix(key).filter(|k| k.id() == id),
+            })
+            .or_else(|| {
+                [Code::Escape, Code::PrintScreen]
+                    .into_iter()
+                    .map(|code| HotKey::new(None, code))
+                    .find(|key| key.id() == id)
+            })
+    }
     fn retain_registered(&mut self, registered: &[HotKey]) {
         // Invalidate queued events from before an aborted transaction. If a
         // rollback could not restore a key, do not dispatch its old action.
         self.generation = self.generation.wrapping_add(1);
         self.bindings
-            .retain(|binding| registered.iter().any(|key| key.id() == binding.key.id()));
+            .retain(|binding| prefix(binding.key).is_none_or(|key| registered.contains(&key)));
     }
 }
 struct Pending {
@@ -160,7 +179,11 @@ pub struct SystemServices {
     active: Arc<Mutex<ActiveBindings>>,
     paused: Arc<AtomicBool>,
     pending: Option<Pending>,
-    development: bool,
+    gestures: Gestures,
+    observer: Option<Observer>,
+    commands: CommandBus,
+    recording: Arc<shortcuts::ShortcutRecording>,
+    pub development: bool,
     pub warning: Option<String>,
 }
 impl SystemServices {
@@ -197,16 +220,16 @@ impl SystemServices {
             }]
         });
         let mut registered = Vec::new();
-        let mut bindings = Vec::new();
-        for binding in planned {
-            match backend.register(binding.key) {
-                Ok(()) => {
-                    registered.push(binding.key);
-                    bindings.push(binding);
-                }
+        for key in permanent(&planned) {
+            match backend.register(key) {
+                Ok(()) => registered.push(key),
                 Err(error) => warnings.push(error),
             }
         }
+        let bindings = planned
+            .into_iter()
+            .filter(|binding| prefix(binding.key).is_none_or(|key| registered.contains(&key)))
+            .collect();
         let active = Arc::new(Mutex::new(ActiveBindings {
             generation: 1,
             bindings,
@@ -216,6 +239,7 @@ impl SystemServices {
         let callback_paused = paused.clone();
         let debounce = Mutex::new(ShortcutDebounce::default());
         let dispatch = commands.clone();
+        let callback_recording = recording.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             let pressed_at = Instant::now();
             let mut debounce = debounce.lock().unwrap_or_else(|error| error.into_inner());
@@ -229,27 +253,36 @@ impl SystemServices {
             let active = callback_active
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let recording_now = recording.active();
-            if !active
-                .bindings
-                .iter()
-                .any(|binding| binding.key.id() == event.id)
-                || (!recording_now
-                    && (recording.quiet(Instant::now())
-                        || !debounce.press(event.id, Instant::now())))
-            {
+            let recording_now = callback_recording.active();
+            let Some(key) = active.native_key(event.id) else {
                 return;
+            };
+            if !recording_now {
+                if callback_recording.quiet(pressed_at) {
+                    return;
+                }
+                // Temporary suffixes are removed on press and can miss their
+                // native release. Only debounce permanent registrations.
+                let permanent = active.bindings.iter().find(|b| prefix(b.key) == Some(key));
+                let accepted = match permanent.map(|b| b.key) {
+                    Some(Shortcut::Sequence(..)) => debounce.press_sequence(event.id, pressed_at),
+                    Some(_) => debounce.press(event.id, pressed_at),
+                    None => true,
+                };
+                if !accepted {
+                    return;
+                }
             }
             dispatch.request(if recording_now {
                 Command::RecordedShortcut {
-                    key: event.id,
+                    key: Shortcut::Chord(key),
                     generation: active.generation,
+                    session: callback_recording.session(),
                 }
             } else {
                 Command::Shortcut {
-                    key: event.id,
+                    press: Press::new(Shortcut::Chord(key), pressed_at, true),
                     generation: active.generation,
-                    pressed_at,
                 }
             });
         }));
@@ -260,42 +293,100 @@ impl SystemServices {
             active,
             paused,
             pending: None,
+            gestures: Gestures::default(),
+            observer: None,
+            recording,
+            commands: commands.clone(),
             development,
-            warning: (!warnings.is_empty()).then(|| warnings.join("\n")),
+            warning: None,
         };
+        if let Err(error) = system.sync_observer() {
+            warnings.push(error);
+        }
+        system.warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
         system.update_menu(commands, config)?;
         Ok(system)
     }
-    pub fn resolve(&self, key: u32, generation: u64) -> Option<ShortcutAction> {
-        if self.paused.load(Ordering::Acquire) {
-            return None;
+    fn ensure_observer(&mut self) -> Result<(), String> {
+        if self.backend.enabled && self.observer.is_none() {
+            self.observer = Some(gestures::observe(
+                self.active.clone(),
+                self.paused.clone(),
+                self.recording.clone(),
+                self.commands.clone(),
+            )?);
         }
-        let active = self
-            .active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if active.generation != generation {
-            return None;
-        }
-        active
-            .bindings
-            .iter()
-            .find(|binding| binding.key.id() == key)
-            .map(|binding| binding.action.clone())
+        Ok(())
     }
-    pub fn shortcut_label(&self, key: u32, generation: u64) -> Option<String> {
+    fn sync_observer(&mut self) -> Result<(), String> {
+        let required = needs_observer(
+            &self
+                .active
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .bindings,
+        );
+        if required {
+            self.ensure_observer()
+        } else {
+            // Drop joins the observer thread. Never hold the active lock here.
+            self.observer = None;
+            Ok(())
+        }
+    }
+
+    pub fn recording_changed(&mut self, global: bool) {
+        if let Err(error) =
+            self.gestures
+                .recording_changed(global, &mut self.backend, &self.registered)
+        {
+            log::warn!("Shortcut recording: {error}");
+        }
+    }
+    pub fn accept_recording(&self, generation: u64, session: u64) -> bool {
+        !self.paused.load(Ordering::Acquire)
+            && self.recording.active()
+            && self.recording.session() == session
+            && self
+                .active
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .generation
+                == generation
+    }
+
+    pub fn sequence_deadline(&self) -> Option<Instant> {
+        self.gestures.deadline
+    }
+    pub fn expire_sequence(&mut self, deadline: Instant) {
+        if self.gestures.deadline == Some(deadline)
+            && let Err(error) = self.gestures.cancel(&mut self.backend)
+        {
+            log::warn!("Release shortcut: {error}");
+            self.warning = Some(error);
+        }
+    }
+
+    pub fn resolve(
+        &mut self,
+        press: Press,
+        generation: u64,
+    ) -> Result<Option<ShortcutAction>, String> {
+        if self.paused.load(Ordering::Acquire)
+            || self.recording.active()
+            || self.recording.quiet(Instant::now())
+        {
+            return Ok(None);
+        }
         let active = self
             .active
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if active.generation != generation {
-            return None;
+            return Ok(None);
         }
-        active
-            .bindings
-            .iter()
-            .find(|binding| binding.key.id() == key)
-            .map(|binding| binding.key.to_string())
+        self.gestures
+            .press(press, &active.bindings, &mut self.backend, &self.registered)
     }
     pub fn prepare(
         &mut self,
@@ -306,7 +397,11 @@ impl SystemServices {
             return Err("Another shortcut transaction is active".into());
         }
         let bindings = shortcuts::bindings(config, self.development)?;
-        let desired: Vec<_> = bindings.iter().map(|binding| binding.key).collect();
+        self.gestures.cancel(&mut self.backend)?;
+        if needs_observer(&bindings) {
+            self.ensure_observer()?;
+        }
+        let desired = permanent(&bindings);
         self.paused.store(true, Ordering::Release);
         match ShortcutTransaction::prepare(&mut self.backend, &mut self.registered, &desired) {
             Ok(transaction) => {
@@ -319,6 +414,7 @@ impl SystemServices {
             }
             Err(error) => {
                 self.reconcile_active_bindings();
+                let _ = self.sync_observer();
                 self.paused.store(false, Ordering::Release);
                 self.warning = Some(error.clone());
                 Err(error)
@@ -345,6 +441,7 @@ impl SystemServices {
             self.reconcile_active_bindings();
             result
         };
+        let result = result.and(self.sync_observer());
         self.paused.store(false, Ordering::Release);
         if let Err(error) = &result {
             self.warning = Some(error.clone());
@@ -396,6 +493,8 @@ impl SystemServices {
     }
     pub fn stop_events(&mut self) {
         self.paused.store(true, Ordering::Release);
+        self.observer = None;
+        let _ = self.gestures.cancel(&mut self.backend);
         for key in self.registered.drain(..) {
             let _ = self.backend.unregister(key);
         }
@@ -422,11 +521,11 @@ mod tests {
             generation: 7,
             bindings: vec![
                 ShortcutBinding {
-                    key: retained,
+                    key: Shortcut::Chord(retained),
                     action: ShortcutAction::Search,
                 },
                 ShortcutBinding {
-                    key: missing,
+                    key: Shortcut::Chord(missing),
                     action: ShortcutAction::Capture,
                 },
             ],
@@ -434,7 +533,7 @@ mod tests {
         active.retain_registered(&[retained, leftover]);
         assert_eq!(active.generation, 8);
         assert_eq!(active.bindings.len(), 1);
-        assert_eq!(active.bindings[0].key, retained);
+        assert_eq!(active.bindings[0].key, Shortcut::Chord(retained));
         assert_eq!(active.bindings[0].action, ShortcutAction::Search);
     }
     #[test]
@@ -444,9 +543,8 @@ mod tests {
             bus.request(Command::ShowSettings);
         }
         bus.request(Command::Shortcut {
-            key: 1,
+            press: Press::new("Ctrl+1".parse().unwrap(), Instant::now(), true),
             generation: 1,
-            pressed_at: Instant::now(),
         });
         bus.request(Command::Quit);
         assert_eq!(receiver.len(), 1);
@@ -467,14 +565,12 @@ mod tests {
     fn shortcut_payloads_keep_generation_and_order() {
         let (bus, _) = CommandBus::new();
         let first = Command::Shortcut {
-            key: 4,
+            press: Press::new("Ctrl+4".parse().unwrap(), Instant::now(), true),
             generation: 7,
-            pressed_at: Instant::now(),
         };
         let second = Command::Shortcut {
-            key: 5,
+            press: Press::new("Ctrl+5".parse().unwrap(), Instant::now(), true),
             generation: 8,
-            pressed_at: Instant::now(),
         };
         bus.request(first);
         bus.request(second);

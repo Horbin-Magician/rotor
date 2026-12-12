@@ -64,50 +64,23 @@ pub(super) async fn settings_loop(
         };
         match command {
             SettingsCommand::Save { id, mut changes } => {
-                let normalized = normalize_shortcut_changes(&mut changes, &lock(&published));
-                if let Err(error) = normalized {
-                    let _ = events
-                        .send(RuntimeEvent::SettingsSaved {
-                            id,
-                            result: Err(error),
-                        })
-                        .await;
-                    continue;
-                }
-                let coordinated = coordinate_shortcuts.load(Ordering::Acquire)
-                    && changes.iter().any(|(key, _)| {
-                        (key.starts_with("shortcut_") && !key.starts_with("shortcut_pinwin_"))
-                            || key == "quick_actions"
-                    });
-                if let Some((_, json)) = changes.iter_mut().find(|(key, _)| key == "quick_actions")
-                {
-                    let normalized = serde_json::from_str::<Vec<crate::QuickAction>>(json)
-                        .map_err(|error| error.to_string())
-                        .and_then(|actions| {
-                            crate::quick::normalize_actions(actions)
-                                .map_err(|error| error.to_string())
-                        })
-                        .and_then(|actions| {
-                            serde_json::to_string(&actions).map_err(|error| error.to_string())
-                        });
-                    match normalized {
-                        Ok(value) => {
-                            *json = value;
-                        }
-                        Err(error) => {
-                            let _ = events
-                                .send(RuntimeEvent::SettingsSaved {
-                                    id,
-                                    result: Err(error),
-                                })
-                                .await;
-                            continue;
-                        }
+                let snapshot = lock(&published).clone();
+                let candidate = match normalize_shortcut_changes(&mut changes, &snapshot) {
+                    Ok(candidate) => {
+                        candidate.filter(|_| coordinate_shortcuts.load(Ordering::Acquire))
                     }
-                }
-                if coordinated {
-                    let mut candidate = lock(&published).as_ref().clone();
-                    candidate.extend(changes.clone());
+                    Err(error) => {
+                        let _ = events
+                            .send(RuntimeEvent::SettingsSaved {
+                                id,
+                                result: Err(error),
+                            })
+                            .await;
+                        continue;
+                    }
+                };
+                let coordinated = candidate.is_some();
+                if let Some(candidate) = candidate {
                     let (reply, response) = oneshot::channel();
                     let result = if events
                         .send(RuntimeEvent::SettingsCoordination(
@@ -223,14 +196,28 @@ async fn await_coordination(
     }
 }
 
+/// Return the validated candidate only if the shell needs to update global
+/// bindings. Unknown settings and unrelated edits must remain independent.
 pub(super) fn normalize_shortcut_changes(
     changes: &mut [(String, String)],
     config: &Config,
-) -> Result<(), String> {
-    use std::str::FromStr;
+) -> Result<Option<Config>, String> {
+    use crate::shortcuts::{bindings, validate_modifier_scopes, validate_pin_shortcuts, Shortcut};
     let chinese = config.locale().is_chinese();
-    for (key, value) in changes {
-        let (zh, en) = match key.as_str() {
+    let mut pin_changed = false;
+    let mut global_changed = false;
+    for (key, value) in changes.iter_mut() {
+        if key == "quick_actions" {
+            let actions = serde_json::from_str(value).map_err(|error| error.to_string())?;
+            let actions =
+                crate::quick::normalize_actions(actions).map_err(|error| error.to_string())?;
+            *value = serde_json::to_string(&actions).map_err(|error| error.to_string())?;
+            global_changed = true;
+            continue;
+        }
+        let flag = key.strip_suffix("_enabled");
+        let setting = flag.unwrap_or(key);
+        let (zh, en) = match setting {
             "shortcut_search" => ("搜索快捷键", "Search shortcut"),
             "shortcut_screenshot" => ("截图快捷键", "Screenshot shortcut"),
             "shortcut_translate_select" => ("划词翻译快捷键", "Selection translation shortcut"),
@@ -241,17 +228,52 @@ pub(super) fn normalize_shortcut_changes(
             "shortcut_pinwin_hide" => ("贴图最小化", "Minimize pinned image"),
             _ => continue,
         };
+        if setting.starts_with("shortcut_pinwin_") {
+            pin_changed = true;
+        } else {
+            global_changed = true;
+        }
+        if flag.is_some() {
+            // Validate the retained binding only if the final candidate uses it.
+            continue;
+        }
         let normalized = value.trim();
-        if !normalized.is_empty() && global_hotkey::hotkey::HotKey::from_str(normalized).is_err() {
-            return Err(if chinese {
+        if normalized.is_empty() {
+            value.clear();
+            continue;
+        }
+        let shortcut = normalized.parse::<Shortcut>().map_err(|_| {
+            if chinese {
                 format!("“{zh}”格式不正确，请重新录制或输入完整按键组合。")
             } else {
                 format!("Invalid shortcut for “{en}”. Record it again or enter a complete key combination.")
-            });
-        }
-        *value = normalized.into();
+            }
+        })?;
+        *value = match shortcut {
+            Shortcut::Chord(_) => normalized.into(),
+            _ => shortcut.to_string(),
+        };
     }
-    Ok(())
+    if !pin_changed && !global_changed {
+        return Ok(None);
+    }
+    // Check the final values together so that swapping two shortcuts is legal.
+    let mut candidate = config.clone();
+    candidate.extend(changes.iter().cloned());
+    if pin_changed {
+        validate_pin_shortcuts(&candidate)?;
+    }
+    if global_changed {
+        // Even with no coordinator or a late reply, never write an ambiguous
+        // binding. The shell also checks development-specific Alt collisions.
+        validate_modifier_scopes(&candidate, &bindings(&candidate, false)?)?;
+        return Ok(Some(candidate));
+    }
+    // An unrelated invalid global configuration must not lock pin settings.
+    if let Ok(global) = bindings(&candidate, false) {
+        validate_modifier_scopes(&candidate, &global)?;
+    }
+    Ok(None)
 }
 
 pub(super) fn merge_settings_changes(

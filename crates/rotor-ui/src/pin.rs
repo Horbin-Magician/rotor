@@ -4,6 +4,7 @@ mod crop;
 mod export;
 mod menu;
 mod ocr;
+mod shortcuts;
 mod toolbar;
 use gpui_kit::{
     component::{ActiveTheme, Disableable, Selectable},
@@ -186,6 +187,7 @@ impl Mode {
 pub struct PinView {
     services: Arc<Services>,
     settings: Arc<Config>,
+    shortcuts: shortcuts::PinShortcuts,
     image: PreparedImage,
     record: ShotterConfig,
     id: Option<u32>,
@@ -237,11 +239,13 @@ impl PinView {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             this.sync_minimized(window, cx);
             if !window.is_window_active() {
+                this.shortcuts.reset();
                 this.cancel_pointer(window, cx);
             }
             cx.notify();
         });
         Self {
+            shortcuts: shortcuts::PinShortcuts::new(&settings),
             settings,
             services,
             image: init.image,
@@ -280,6 +284,9 @@ impl PinView {
         self.settings.locale().pick(zh, en)
     }
     fn shortcut_hint(&self, label: &'static str, key: &str) -> String {
+        if key.is_empty() || !rotor_common::config::shortcut_enabled(&self.settings, key) {
+            return label.into();
+        }
         match self.settings.get(key).filter(|key| !key.is_empty()) {
             Some(shortcut) => format!("{label} · {}", crate::shortcut::display_label(shortcut)),
             None => label.into(),
@@ -556,6 +563,7 @@ impl PinView {
                 result: Ok(config), ..
             } => {
                 self.settings = config.clone();
+                self.shortcuts = shortcuts::PinShortcuts::new(config);
                 window.set_window_title(&pin_title(&self.settings, self.id));
             }
             _ => return,
@@ -572,17 +580,20 @@ fn pin_title(config: &Config, id: Option<u32>) -> String {
     }
 }
 
+#[cfg(test)]
 fn shortcut_matches(event: &Keystroke, configured: Option<&String>) -> bool {
-    let Some(configured) = configured else {
+    let Some(value) = configured else {
         return false;
     };
-    use std::str::FromStr;
-    let expected = global_hotkey::hotkey::HotKey::from_str(configured).ok();
-    let actual = crate::shortcut::recorded_key(event, true)
-        .ok()
-        .flatten()
-        .and_then(|value| global_hotkey::hotkey::HotKey::from_str(&value).ok());
-    expected.is_some() && expected == actual
+    let config = Config::from([("shortcut_pinwin_save".into(), value.clone())]);
+    let mut shortcuts = shortcuts::PinShortcuts::new(&config);
+    let Some(key) = crate::shortcut::recorded_key(event, true).ok().flatten() else {
+        return false;
+    };
+    matches!(
+        shortcuts.press(rotor_runtime::shortcuts::Shortcut::Chord(key)),
+        rotor_runtime::shortcuts::ShortcutMatch::Trigger(_)
+    )
 }
 
 impl Render for PinView {
@@ -697,43 +708,22 @@ impl Render for PinView {
                 )
             })
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                this.shortcuts.reset();
                 if !this.mode.captures_input() {
                     this.zoom(event.delta.pixel_delta(px(16.)).y.as_f32(), window, cx);
                 }
                 cx.stop_propagation();
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if !this.ocr_keys(event, window, cx) {
-                    this.canvas_keys(event, window, cx);
+                this.shortcuts.modifiers.interrupt();
+                if this.ocr_keys(event, window, cx) || this.canvas_keys(event, window, cx) {
+                    this.shortcuts.reset();
                 }
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.mode.captures_input() {
-                    return;
-                }
-                if shortcut_matches(&event.keystroke, this.settings.get("shortcut_pinwin_save")) {
-                    this.save(window, cx);
-                } else if shortcut_matches(
-                    &event.keystroke,
-                    this.settings.get("shortcut_pinwin_copy"),
-                ) {
-                    this.export(PinExportTarget::Clipboard, window, cx);
-                } else if shortcut_matches(
-                    &event.keystroke,
-                    this.settings.get("shortcut_pinwin_close"),
-                ) {
-                    this.close(window, cx);
-                } else if shortcut_matches(
-                    &event.keystroke,
-                    this.settings.get("shortcut_pinwin_hide"),
-                ) {
-                    this.minimize(window, cx);
-                } else {
-                    return;
-                }
-                cx.stop_propagation();
-            }))
+            .on_modifiers_changed(cx.listener(Self::pin_modifiers))
+            .on_key_down(cx.listener(Self::pin_key))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                this.shortcuts.reset();
                 if event.button == MouseButton::Right {
                     this.show_pin_menu(menu::CONTEXT_COMMANDS, event.position, window, cx);
                     cx.stop_propagation();
@@ -952,6 +942,17 @@ mod creation_tests {
             assert_eq!(pin.pending_create, Some(OperationId(9)));
             assert!(pin.persisted_id().is_none());
         });
+        cx.simulate_keystrokes("enter");
+        pin.read_with(cx, |pin, _| {
+            assert!(matches!(
+                pin.queued_export,
+                Some(super::ExportIntent::Target(
+                    super::PinExportTarget::Clipboard
+                ))
+            ))
+        });
+        cx.simulate_keystrokes("escape");
+        pin.read_with(cx, |pin, _| assert!(pin.queued_export.is_none()));
         cx.update(|window, cx| {
             pin.update(cx, |pin, cx| {
                 pin.handle_event(

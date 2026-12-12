@@ -86,6 +86,19 @@ static DEFAULT_CONFIG: LazyLock<Config> = LazyLock::new(|| {
     ])
 });
 
+/// The built-in value before applying any user profile overrides.
+pub fn default_value(key: &str) -> Option<&'static str> {
+    DEFAULT_CONFIG.get(key).map(String::as_str)
+}
+
+/// Disabling a built-in shortcut keeps its assigned keys in the profile.
+/// Existing profiles have no flag, so only an explicit false opts out.
+pub fn shortcut_enabled(config: &Config, key: &str) -> bool {
+    config
+        .get(&format!("{key}_enabled"))
+        .is_none_or(|enabled| enabled != "false")
+}
+
 pub struct AppConfig {
     /// The on-disk table. Unknown keys and non-string scalar types survive
     /// every save until that key itself is written.
@@ -188,6 +201,22 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_enabled_defaults_to_true_without_changing_the_binding() {
+        let mut config = Config::from([("shortcut_search".into(), "Ctrl+F".into())]);
+        assert!(shortcut_enabled(&config, "shortcut_search"));
+        for (flag, enabled) in [
+            ("false", false),
+            ("true", true),
+            ("", true),
+            ("future", true),
+        ] {
+            config.insert("shortcut_search_enabled".into(), flag.into());
+            assert_eq!(shortcut_enabled(&config, "shortcut_search"), enabled);
+            assert_eq!(config["shortcut_search"], "Ctrl+F");
+        }
+    }
 
     #[test]
     fn successful_transaction_preserves_unknown_keys_and_reloads() {

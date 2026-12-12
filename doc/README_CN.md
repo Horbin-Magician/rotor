@@ -45,7 +45,24 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 应用及共享 crate 均位于 `crates/`，模型与图标位于 `assets/`；`xtask/` 管理版本、暂存、打包与签名，`native/` 保存分发配方。
 
-开发身份默认使用 `.rotor-dev`，并在保存的全局快捷键上增加 Alt。正式身份使用 `.rotor`，通过 `production` feature 启用。可用 `--data-dir` 或 `ROTOR_DATA_DIR` 指定资料目录。
+开发身份默认使用 `.rotor-dev`。正式身份使用 `.rotor`，通过 `production` feature 启用。可用 `--data-dir` 或 `ROTOR_DATA_DIR` 指定资料目录。
+
+## 快捷键
+
+在设置中点击快捷键即可录制，按 `Esc` 取消。
+
+- 按下一组组合键后等 1.2 秒即可保存。要录制两组连续按键，请在这段时间内按下第二组，例如先按 `Ctrl+K`，再按 `Ctrl+S`。
+- 单独使用修饰键时，请在按下后 300 毫秒内松开。要录制双击，请在 400 毫秒内再次轻按同一修饰键。
+- 停用内置快捷键会保留已设按键，重新启用时会再次检查冲突。点击 **…** 菜单可清除绑定、恢复默认值，或为贴图操作绑定 `Esc`。清除快捷操作的按键会同时停用该操作。
+- Windows 下可直接录制 `PrintScreen`，也可从全局快捷键菜单中选择。系统或其他应用可能已占用此键。
+
+快捷操作与全局快捷键共用一组绑定，贴图快捷键单独管理。同一组内已启用的快捷键不能重复，也不能用作另一快捷键的第一步。单独轻按或双击同一个修饰键只能分配给其中一组，避免同时触发两个操作。
+
+Rotor 仅在需要时检测全局修饰键的按下和松开，不记录输入的文字。轻按时间过短可能无法识别，Windows 下移动鼠标也可能中断轻按。
+
+全局连续快捷键只在按下第一组后短暂占用第二组。按 `Esc` 可取消等待。在 Windows 上，其他应用收到的普通按键未必能打断等待。
+
+设置中显示的是实际按键。开发版仅在全局快捷键的第一组组合键上增加 Alt（macOS 为 Option），单独轻按或双击修饰键不变。启动时传入 `--production-shortcuts` 可直接使用已保存的按键，资料目录保持不变。
 
 | 操作 | 保存的 Windows 快捷键 | 开发模式实际快捷键 |
 |---|---|---|
@@ -54,9 +71,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 | 划词翻译 | Ctrl+Shift+D | Ctrl+Alt+Shift+D |
 | 输入翻译 | Ctrl+Shift+W | Ctrl+Alt+Shift+W |
 
-开发模式设置入口为 Ctrl+Alt+Shift+G。贴图局部默认键为 S 保存、Enter 复制、H 隐藏、Escape 关闭；文字编辑时采用独立的确认/取消行为。
+在 macOS 上，上述操作的默认快捷键依次为 Cmd+Shift+F/S/D/W。划词复制使用 Cmd+C。
 
-macOS 保存的全局快捷键使用 Cmd+Shift+F/S/D/W；开发模式额外增加 Option。划词复制使用 Cmd+C。
+开发模式下按 Ctrl+Alt+Shift+G 打开设置。贴图默认使用 S 保存、Enter 复制、H 隐藏、Esc 关闭。文字编辑时单独处理确认和取消。
 
 ## 原生打包
 

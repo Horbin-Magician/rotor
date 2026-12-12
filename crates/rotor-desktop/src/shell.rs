@@ -176,6 +176,7 @@ pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
     let state = cx.global::<ShellState>();
     let config = state.config.clone();
     let services = state.services.clone();
+    let development_shortcuts = state.system.development;
     let warning = state.system.warning.clone();
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(500.), px(400.)), cx)),
@@ -195,8 +196,27 @@ pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
                 Theme::sync_system_appearance(Some(window), cx);
             }
         });
-        let view =
-            cx.new(|cx| rotor_ui::SettingsView::new(config.as_ref().clone(), services, window, cx));
+        let view = cx.new(|cx| {
+            rotor_ui::SettingsView::new(config.as_ref().clone(), services, window, cx)
+                .with_development_shortcuts(development_shortcuts)
+        });
+        cx.subscribe(
+            &view,
+            |_, event: &rotor_ui::SettingsRecordingChanged, cx| {
+                cx.global_mut::<ShellState>()
+                    .system
+                    .recording_changed(event.global);
+            },
+        )
+        .detach();
+        cx.observe_release(&view, |_, cx| {
+            if cx.try_global::<ShellState>().is_some() {
+                cx.global_mut::<ShellState>()
+                    .system
+                    .recording_changed(false);
+            }
+        })
+        .detach();
         let handle = window.window_handle();
         cx.subscribe(&view, move |_, _: &rotor_ui::SettingsWindowDrag, cx| {
             let _ = handle.update(cx, |_, window, _| {

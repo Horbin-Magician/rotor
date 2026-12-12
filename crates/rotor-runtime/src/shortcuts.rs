@@ -1,6 +1,13 @@
-use global_hotkey::hotkey::{HotKey, Modifiers};
-use rotor_common::Config;
-use std::{collections::HashSet, str::FromStr};
+mod matcher;
+mod shortcut;
+
+use global_hotkey::hotkey::HotKey;
+pub use matcher::{ShortcutMatch, ShortcutMatcher, DOUBLE_TAP_WINDOW, SEQUENCE_WINDOW};
+use rotor_common::{config::shortcut_enabled, Config, Settings};
+pub use rotor_platform::modifier_taps::MAX_HOLD;
+pub(crate) use shortcut::ShortcutSet;
+pub use shortcut::{Modifier, Shortcut};
+use std::collections::HashSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShortcutAction {
@@ -13,7 +20,7 @@ pub enum ShortcutAction {
 }
 #[derive(Clone, Debug)]
 pub struct ShortcutBinding {
-    pub key: HotKey,
+    pub key: Shortcut,
     pub action: ShortcutAction,
 }
 
@@ -21,7 +28,7 @@ pub fn bindings(config: &Config, development: bool) -> Result<Vec<ShortcutBindin
     let mut bindings = Vec::new();
     if development {
         bindings.push(ShortcutBinding {
-            key: HotKey::from_str("Ctrl+Alt+Shift+G").map_err(|error| error.to_string())?,
+            key: "Ctrl+Alt+Shift+G".parse()?,
             action: ShortcutAction::Settings,
         });
     }
@@ -34,21 +41,16 @@ pub fn bindings(config: &Config, development: bool) -> Result<Vec<ShortcutBindin
         ),
         ("shortcut_translate_input", ShortcutAction::TranslateInput),
     ];
-    let key = |value: &str| -> Result<HotKey, String> {
-        let parsed = HotKey::from_str(value).map_err(|error| error.to_string())?;
-        Ok(if development {
-            HotKey::new(Some(parsed.mods | Modifiers::ALT), parsed.key)
-        } else {
-            parsed
-        })
-    };
     for (setting, action) in configured {
+        if !shortcut_enabled(config, setting) {
+            continue;
+        }
         let value = config
             .get(setting)
             .ok_or_else(|| format!("Missing shortcut setting: {setting}"))?;
         if !value.trim().is_empty() {
             bindings.push(ShortcutBinding {
-                key: key(value)?,
+                key: value.parse::<Shortcut>()?.effective(development),
                 action,
             });
         }
@@ -56,18 +58,102 @@ pub fn bindings(config: &Config, development: bool) -> Result<Vec<ShortcutBindin
     for action in crate::quick::actions_from_config(config)? {
         if action.enabled {
             bindings.push(ShortcutBinding {
-                key: key(&action.shortcut)?,
+                key: action.shortcut.parse::<Shortcut>()?.effective(development),
                 action: ShortcutAction::Quick(action.id),
             });
         }
     }
-    let mut ids = HashSet::new();
+    let mut keys = ShortcutSet::default();
     for binding in &bindings {
-        if !ids.insert(binding.key.id()) {
-            return Err(format!("Duplicate global shortcut: {}", binding.key));
-        }
+        let key = binding.key;
+        keys.insert(key).map_err(|other| {
+            conflict_message(config, ("全局快捷键", "Global shortcut"), key, other)
+        })?;
     }
     Ok(bindings)
+}
+
+const PIN_KEYS: [&str; 4] = [
+    "shortcut_pinwin_save",
+    "shortcut_pinwin_copy",
+    "shortcut_pinwin_close",
+    "shortcut_pinwin_hide",
+];
+
+/// Modifier taps are passively observed, so the same release could execute
+/// both actions in the foreground pin. Check this when either scope changes.
+pub(crate) fn validate_modifier_scopes(
+    config: &Config,
+    global: &[ShortcutBinding],
+) -> Result<(), String> {
+    for setting in PIN_KEYS {
+        let Some(modifier) = config
+            .text(setting)
+            .parse::<Shortcut>()
+            .ok()
+            .and_then(Shortcut::tap_modifier)
+        else {
+            continue;
+        };
+        if shortcut_enabled(config, setting)
+            && global
+                .iter()
+                .any(|binding| binding.key.tap_modifier() == Some(modifier))
+        {
+            let name = Shortcut::Tap(modifier).label();
+            return Err(if config.locale().is_chinese() {
+                format!("全局和贴图快捷键不能同时使用轻按或双击 {name}，请更换其中一个修饰键。")
+            } else {
+                format!("A tap on {name} would trigger both a global and a pin shortcut. Choose another modifier.")
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_pin_shortcuts(config: &Config) -> Result<(), String> {
+    let mut keys = ShortcutSet::default();
+    for setting in PIN_KEYS {
+        if !shortcut_enabled(config, setting) {
+            continue;
+        }
+        let value = config.text(setting).trim();
+        if value.is_empty() {
+            continue;
+        }
+        let key = value.parse::<Shortcut>()?;
+        keys.insert(key).map_err(|other| {
+            conflict_message(config, ("贴图快捷键", "Pin shortcut"), key, other)
+        })?;
+    }
+    Ok(())
+}
+
+fn conflict_message(
+    config: &Config,
+    (zh, en): (&str, &str),
+    key: Shortcut,
+    other: Shortcut,
+) -> String {
+    let chinese = config.locale().is_chinese();
+    if key == other {
+        let key = key.label();
+        return if chinese {
+            format!("{zh}“{key}”已被使用，请换一个快捷键。")
+        } else {
+            format!("{en} “{key}” is already in use. Choose a different shortcut.")
+        };
+    }
+    let (first, full) = match key {
+        Shortcut::Chord(_) | Shortcut::Tap(_) => (key, other),
+        _ => (other, key),
+    };
+    let (first, full) = (first.label(), full.label());
+    if chinese {
+        format!("{zh}“{first}”也是“{full}”的第一步，请更换其中一个快捷键。")
+    } else {
+        format!("{en} “{first}” is also the first step of “{full}”. Change one of these shortcuts.")
+    }
 }
 
 pub trait HotkeyBackend {
@@ -77,6 +163,8 @@ pub trait HotkeyBackend {
 
 #[cfg(test)]
 mod scope_tests {
+    use super::*;
+
     #[test]
     fn production_bindings_do_not_add_the_development_settings_hotkey() {
         let directory = tempfile::tempdir().unwrap();
@@ -92,15 +180,44 @@ mod scope_tests {
             .iter()
             .any(|binding| binding.action == super::ShortcutAction::Settings));
     }
+
+    #[test]
+    fn quick_actions_and_builtins_share_the_effective_global_scope() {
+        let mut config = Config::from([
+            ("shortcut_search".into(), "Ctrl+K Ctrl+T".into()),
+            ("shortcut_screenshot".into(), "Ctrl Ctrl".into()),
+            ("shortcut_translate_select".into(), String::new()),
+            ("shortcut_translate_input".into(), String::new()),
+            (
+                "quick_actions".into(),
+                r#"[{"id":"test","name":"test","shortcut":"Ctrl+K Ctrl+S","command":"test"}]"#
+                    .into(),
+            ),
+        ]);
+        assert_eq!(bindings(&config, false).unwrap().len(), 3);
+        for conflict in ["Ctrl+K", "Control+K Ctrl+S", "Ctrl"] {
+            config.insert("shortcut_search".into(), conflict.into());
+            assert!(bindings(&config, false).is_err(), "{conflict}");
+        }
+        config.insert("shortcut_search".into(), "Ctrl+Alt+K".into());
+        assert!(bindings(&config, false).is_ok());
+        assert!(bindings(&config, true).is_err());
+    }
 }
 
 #[derive(Default)]
 pub struct ShortcutRecording {
     active: std::sync::atomic::AtomicBool,
+    session: std::sync::atomic::AtomicU64,
     quiet_until: std::sync::Mutex<Option<std::time::Instant>>,
 }
 impl ShortcutRecording {
     pub fn set(&self, active: bool) {
+        if active {
+            // Publish a new target before allowing native events to reach it.
+            self.session
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
         let previous = self
             .active
             .swap(active, std::sync::atomic::Ordering::AcqRel);
@@ -114,6 +231,9 @@ impl ShortcutRecording {
     }
     pub fn active(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn session(&self) -> u64 {
+        self.session.load(std::sync::atomic::Ordering::Acquire)
     }
     pub fn quiet(&self, now: std::time::Instant) -> bool {
         self.quiet_until
@@ -131,6 +251,14 @@ pub struct ShortcutDebounce {
 impl ShortcutDebounce {
     pub fn release(&mut self, id: u32) {
         self.pressed.remove(&id);
+    }
+    /// Consecutive chords may use the same key. A real release ends the
+    /// debounce period, while repeats from a held key remain suppressed.
+    pub fn press_sequence(&mut self, id: u32, now: std::time::Instant) -> bool {
+        if !self.pressed.contains(&id) {
+            self.last.remove(&id);
+        }
+        self.press(id, now)
     }
     pub fn press(&mut self, id: u32, now: std::time::Instant) -> bool {
         let elapsed = self
@@ -239,6 +367,7 @@ impl ShortcutTransaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
     #[derive(Default)]
     struct Registry {
         keys: HashSet<u32>,
@@ -361,6 +490,18 @@ mod tests {
     }
 
     #[test]
+    fn sequence_debounce_accepts_immediate_repeats_only_after_release() {
+        let now = std::time::Instant::now();
+        let mut state = ShortcutDebounce::default();
+        assert!(state.press_sequence(1, now));
+        assert!(!state.press_sequence(1, now));
+        state.release(1);
+        assert!(state.press_sequence(1, now));
+        state.release(1);
+        assert!(!state.press(1, now));
+    }
+
+    #[test]
     fn recording_exit_has_a_quiet_period_without_muting_ordinary_window_closes() {
         let state = ShortcutRecording::default();
         state.set(false);
@@ -371,5 +512,20 @@ mod tests {
         assert!(!state.active());
         assert!(state.quiet(std::time::Instant::now()));
         assert!(!state.quiet(std::time::Instant::now() + std::time::Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn recording_sessions_change_on_start_and_target_switch_only() {
+        let state = ShortcutRecording::default();
+        assert_eq!(state.session(), 0);
+        state.set(true);
+        assert_eq!(state.session(), 1);
+        state.set(true);
+        assert_eq!(state.session(), 2);
+        state.set(false);
+        state.set(false);
+        assert_eq!(state.session(), 2);
+        state.set(true);
+        assert_eq!(state.session(), 3);
     }
 }

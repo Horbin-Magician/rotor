@@ -170,8 +170,7 @@ impl SettingsView {
     }
     fn begin_close(&mut self, target: CloseTarget, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.closing.effective_target(target);
-        self.recording = None;
-        self.services.set_shortcut_recording(false);
+        self.cancel_recording(cx);
         self.observe_all_fields(true, window, cx);
         if self.autosave.has_composition() || self.action_has_marked_text(window, cx) {
             self.message = self

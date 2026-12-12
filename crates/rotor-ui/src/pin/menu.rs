@@ -98,9 +98,19 @@ impl PinView {
         cx: &mut Context<Self>,
     ) {
         // A menu can stay open while runtime events change availability.
-        if self.command_disabled(command) {
-            return;
+        if !self.command_disabled(command) {
+            self.execute_command(command, window, cx);
         }
+    }
+
+    // Keyboard actions can queue an export (or cancel it) during pin
+    // creation. Menu buttons remain disabled until creation finishes.
+    pub(super) fn execute_command(
+        &mut self,
+        command: Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match command {
             Command::Annotate => {
                 self.clear_ocr(window);
