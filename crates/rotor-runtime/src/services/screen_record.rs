@@ -163,6 +163,7 @@ pub(super) fn start(
                 rotor_platform::overlay::settle_desktop()?;
                 let mut region = monitor::RegionCapture::new(monitor, rect)?;
                 let mut clock = Instant::now();
+                let mut remainder = Duration::ZERO;
                 let recorded = record_loop(
                     spool,
                     width,
@@ -173,7 +174,8 @@ pub(super) fn start(
                     || region.read_bgra(),
                     || {
                         let now = Instant::now();
-                        let delta = now.saturating_duration_since(clock).as_millis() as u64;
+                        let delta =
+                            whole_millis(now.saturating_duration_since(clock), &mut remainder);
                         clock = now;
                         delta
                     },
@@ -232,6 +234,13 @@ pub(super) fn start(
         export_tx,
         active_export_cancel: Mutex::new(None),
     })
+}
+
+fn whole_millis(delta: Duration, remainder: &mut Duration) -> u64 {
+    let total = delta + *remainder;
+    let ms = total.as_millis() as u64;
+    *remainder = total - Duration::from_millis(ms);
+    ms
 }
 
 fn sleep_interruptible(total: Duration, cancelled: &impl Fn() -> bool, command: &AtomicU8) {
@@ -434,6 +443,15 @@ mod tests {
             pixel[3] = 255;
         }
         frame
+    }
+
+    #[test]
+    fn fractional_frame_intervals_do_not_accumulate_drift() {
+        let mut remainder = Duration::ZERO;
+        let elapsed: u64 = (0..1440)
+            .map(|_| whole_millis(Duration::from_micros(41500), &mut remainder))
+            .sum();
+        assert_eq!(elapsed, 59760);
     }
 
     #[test]
