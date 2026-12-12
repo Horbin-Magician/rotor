@@ -125,46 +125,53 @@ pub fn handle_event(event: &RuntimeEvent, cx: &mut App) {
                 }
                 let pins = restored.pins.clone();
                 let task = cx.spawn(async move |cx| {
-                    let prepared = cx
+                    if pins.is_empty() {
+                        return;
+                    }
+                    let monitors = cx
                         .background_executor()
-                        .spawn(async move {
-                            let monitors = rotor_runtime::current_monitor_configs()
-                                .map_err(|error| error.to_string())?;
-                            let mut images = Vec::new();
-                            for pin in pins {
-                                images.push(DeferredPin {
-                                    image: rotor_ui::prepare_image(pin.image)?,
-                                    config: pin.config,
-                                    id: Some(pin.id),
-                                    pending: None,
-                                    error: None,
-                                    activate: false,
-                                });
-                            }
-                            Ok::<_, String>((monitors, images))
+                        .spawn(async {
+                            rotor_runtime::current_monitor_configs().map_err(|e| e.to_string())
                         })
                         .await;
-                    cx.update(|cx| match prepared {
-                        Ok((monitors, images)) => {
-                            log::info!(
-                                "Prepared {} restored pins across {} displays",
-                                images.len(),
-                                monitors.len()
-                            );
+                    cx.update(|cx| match monitors {
+                        Ok(monitors)
                             if cx
                                 .global::<ShellState>()
                                 .capture
                                 .session
                                 .generation()
-                                .is_none()
-                            {
-                                cx.global_mut::<ShellState>().monitors = monitors;
-                            }
-                            cx.global_mut::<ShellState>().pins.deferred.extend(images);
-                            drain_deferred(cx);
+                                .is_none() =>
+                        {
+                            cx.global_mut::<ShellState>().monitors = monitors
                         }
                         Err(error) => crate::capture::report(error, cx),
+                        _ => {}
                     });
+                    for source in pins {
+                        let id = source.id;
+                        let prepared = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let pin = source.decode()?;
+                                Ok::<_, String>(DeferredPin {
+                                    image: rotor_ui::prepare_image(pin.image)?,
+                                    config: pin.config,
+                                    id: Some(id),
+                                    pending: None,
+                                    error: None,
+                                    activate: false,
+                                })
+                            })
+                            .await;
+                        cx.update(|cx| match prepared {
+                            Ok(pin) => {
+                                cx.global_mut::<ShellState>().pins.deferred.push(pin);
+                                drain_deferred(cx);
+                            }
+                            Err(error) => crate::publish_warning(format!("Pin {id}: {error}"), cx),
+                        });
+                    }
                 });
                 cx.global_mut::<ShellState>().pins.restoring = Some(task);
             }
@@ -188,13 +195,15 @@ pub fn drain_deferred(cx: &mut App) {
         return;
     }
     let deferred = std::mem::take(&mut cx.global_mut::<ShellState>().pins.deferred);
+    if deferred.is_empty() {
+        return;
+    }
+    let mut opened: std::collections::HashSet<_> = views(cx)
+        .into_iter()
+        .filter_map(|(_, v)| v.upgrade()?.read(cx).persisted_id())
+        .collect();
     for pin in deferred {
-        if pin.id.is_some()
-            && views(cx).iter().any(|(_, view)| {
-                view.upgrade()
-                    .is_some_and(|view| view.read(cx).persisted_id() == pin.id)
-            })
-        {
+        if pin.id.is_some_and(|id| !opened.insert(id)) {
             continue;
         }
         let visible = !pin.config.minimized;

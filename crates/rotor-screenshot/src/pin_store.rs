@@ -16,6 +16,27 @@ pub struct StoredPin {
     pub image: Arc<RgbaImage>,
 }
 
+#[derive(Clone)]
+pub struct PinSource {
+    pub id: u32,
+    pub config: ShotterConfig,
+    path: PathBuf,
+}
+
+impl PinSource {
+    pub fn decode(self) -> Result<StoredPin, String> {
+        let image = image::open(self.path)
+            .map_err(|error| error.to_string())?
+            .into_rgba8();
+        validate(&self.config, image.width(), image.height())?;
+        Ok(StoredPin {
+            id: self.id,
+            config: self.config,
+            image: Arc::new(image),
+        })
+    }
+}
+
 pub struct PinStore {
     root: PathBuf,
     document: toml::Value,
@@ -152,32 +173,41 @@ impl PinStore {
         Ok(())
     }
 
-    /// Every stored pin is restored, including minimized ones: they reopen in
-    /// that state and stay reachable from the taskbar or Dock.
-    pub fn load_pins(&self) -> (Vec<StoredPin>, Vec<String>) {
+    /// Parse all records before decoding. A restore worker can prepare one
+    /// image at a time and publish visible windows before minimized ones.
+    pub fn restore_plan(&self) -> (Vec<PinSource>, Vec<String>) {
         let mut pins = Vec::new();
         let mut warnings = Vec::new();
-        let records = self.document["pins"].as_table().expect("validated at load");
-        for (key, value) in records {
-            let load = || -> Result<StoredPin, String> {
-                let id = key.parse::<u32>().map_err(|error| error.to_string())?;
-                let config: ShotterConfig = value
+        for (key, value) in self.document["pins"].as_table().expect("validated at load") {
+            let parse = || -> Result<PinSource, String> {
+                let id = key.parse::<u32>().map_err(|e| e.to_string())?;
+                let config = value
                     .clone()
                     .try_into()
-                    .map_err(|error| error.to_string())?;
-                let image = image::open(self.image_path(id))
-                    .map_err(|error| error.to_string())?
-                    .into_rgba8();
-                validate(&config, image.width(), image.height())?;
-                Ok(StoredPin {
+                    .map_err(|e: toml::de::Error| e.to_string())?;
+                Ok(PinSource {
                     id,
                     config,
-                    image: Arc::new(image),
+                    path: self.image_path(id),
                 })
             };
-            match load() {
+            match parse() {
                 Ok(pin) => pins.push(pin),
                 Err(error) => warnings.push(format!("Pin {key}: {error}")),
+            }
+        }
+        pins.sort_by_key(|pin| pin.config.minimized);
+        (pins, warnings)
+    }
+
+    pub fn load_pins(&self) -> (Vec<StoredPin>, Vec<String>) {
+        let (plan, mut warnings) = self.restore_plan();
+        let mut pins = Vec::new();
+        for source in plan {
+            let id = source.id;
+            match source.decode() {
+                Ok(pin) => pins.push(pin),
+                Err(error) => warnings.push(format!("Pin {id}: {error}")),
             }
         }
         (pins, warnings)
@@ -314,6 +344,35 @@ mod tests {
             mask_label: "ssmask-1".into(),
             minimized: false,
         }
+    }
+
+    #[test]
+    fn restore_plans_visible_pins_first_and_isolates_decode_failures() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = PinStore::load_from(directory.path()).unwrap();
+        let image = RgbaImage::new(2, 3);
+        let hidden = store
+            .create(
+                &image,
+                ShotterConfig {
+                    minimized: true,
+                    ..config()
+                },
+            )
+            .unwrap();
+        let broken = store.create(&image, config()).unwrap();
+        let visible = store.create(&image, config()).unwrap();
+        fs::write(store.image_path(broken), b"invalid png").unwrap();
+        let (sources, warnings) = store.restore_plan();
+        assert!(warnings.is_empty());
+        assert_eq!(sources.len(), 3);
+        assert_eq!(sources.last().unwrap().id, hidden);
+        let (pins, warnings) = store.load_pins();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            pins.iter().map(|pin| pin.id).collect::<Vec<_>>(),
+            [visible, hidden]
+        );
     }
 
     #[test]

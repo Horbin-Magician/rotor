@@ -12,7 +12,7 @@ use std::{
 use tokio::{runtime::Runtime, sync::oneshot, task::JoinHandle};
 
 pub struct RestoredPins {
-    pub pins: Vec<StoredPin>,
+    pub pins: Vec<rotor_screenshot::pin_store::PinSource>,
     pub warnings: Vec<String>,
 }
 
@@ -300,7 +300,7 @@ fn execute(store: &mut Result<PinStore, String>, command: PinCommand) -> PinEven
         PinCommand::Restore { id } => PinEvent::Restored {
             id,
             result: store.as_ref().map_err(Clone::clone).map(|store| {
-                let (pins, warnings) = store.load_pins();
+                let (pins, warnings) = store.restore_plan();
                 RestoredPins { pins, warnings }
             }),
         },
