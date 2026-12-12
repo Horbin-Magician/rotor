@@ -97,7 +97,7 @@ pub fn set_enabled(enable: bool, executable: &Path, arguments: &[String]) -> Res
                 STARTUP_NAME,
                 &RegValue {
                     vtype: REG_BINARY,
-                    bytes: vec![2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    bytes: std::borrow::Cow::Borrowed(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
                 },
             ) {
                 let rollback = match previous {

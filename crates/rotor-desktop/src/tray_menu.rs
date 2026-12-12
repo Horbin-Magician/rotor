@@ -4,18 +4,30 @@
 //! Win32 call lives in `rotor_platform::tray_menu`.
 use rotor_platform::tray_menu::{MenuAppearance, MenuColors, OwnerDrawnMenu};
 use tray_icon::{
-    dpi::Position,
+    TrayIcon,
     menu::{ContextMenu, Menu},
 };
 
-pub struct NativeMenu {
-    // Detach and drop the owner drawing before the HMENU it decorates.
-    native: OwnerDrawnMenu,
-    menu: Menu,
+// muda seals ContextMenu. Keep the painter alongside the tray that owns the
+// menu, and detach it before replacing the HMENU or destroying the owner.
+pub struct NativeTray {
+    native: Option<OwnerDrawnMenu>,
+    tray: TrayIcon,
 }
 
-impl NativeMenu {
-    pub fn new(menu: Menu, config: &rotor_common::Config) -> Result<Self, String> {
+impl NativeTray {
+    pub fn new(tray: TrayIcon) -> Self {
+        Self { native: None, tray }
+    }
+
+    fn detach(&mut self) {
+        if let Some(native) = self.native.take() {
+            // SAFETY: the tray still owns the same window on this UI thread.
+            unsafe { native.detach_owner(self.tray.window_handle() as isize) };
+        }
+    }
+
+    pub fn set_menu(&mut self, menu: Menu, config: &rotor_common::Config) -> Result<(), String> {
         let forced_dark = rotor_common::Settings::theme(config).forced_dark();
         let native = OwnerDrawnMenu::new(
             menu.hpopupmenu(),
@@ -25,7 +37,14 @@ impl NativeMenu {
                 forced_dark,
             },
         )?;
-        Ok(Self { native, menu })
+        // Finish all fallible preparation before touching the current menu.
+        self.detach();
+        self.tray.set_menu(Some(Box::new(menu)));
+        // SAFETY: set_menu has installed muda's subclass. The tray keeps the
+        // window alive until detach runs here or in Drop.
+        unsafe { native.attach_owner(self.tray.window_handle() as isize) };
+        self.native = Some(native);
+        Ok(())
     }
 }
 
@@ -39,27 +58,8 @@ fn menu_colors(dark: bool) -> MenuColors {
     }
 }
 
-impl ContextMenu for NativeMenu {
-    fn hpopupmenu(&self) -> isize {
-        self.menu.hpopupmenu()
-    }
-
-    unsafe fn show_context_menu_for_hwnd(&self, hwnd: isize, position: Option<Position>) -> bool {
-        unsafe { self.menu.show_context_menu_for_hwnd(hwnd, position) }
-    }
-
-    unsafe fn attach_menu_subclass_for_hwnd(&self, hwnd: isize) {
-        unsafe {
-            self.menu.attach_menu_subclass_for_hwnd(hwnd);
-            // tray-icon detaches this subclass before dropping or replacing us.
-            self.native.attach_owner(hwnd);
-        }
-    }
-
-    unsafe fn detach_menu_subclass_from_hwnd(&self, hwnd: isize) {
-        unsafe {
-            self.native.detach_owner(hwnd);
-            self.menu.detach_menu_subclass_from_hwnd(hwnd);
-        }
+impl Drop for NativeTray {
+    fn drop(&mut self) {
+        self.detach();
     }
 }

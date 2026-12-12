@@ -12,20 +12,18 @@ fn main() {
     let main = MainThreadMarker::new().expect("Run on the main thread");
     let application = NSApplication::sharedApplication(main);
     rotor_platform::desktop::set_dock_visible(true).unwrap();
-    unsafe { application.finishLaunching() };
+    application.finishLaunching();
     // Match GPUI's titlebar-less, nonactivating pin panel.
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::FullSizeContentView
         | NSWindowStyleMask::NonactivatingPanel;
-    let panel = unsafe {
-        NSPanel::initWithContentRect_styleMask_backing_defer(
-            main.alloc(),
-            NSRect::new(NSPoint::new(100., 100.), NSSize::new(64., 64.)),
-            style,
-            NSBackingStoreType::NSBackingStoreBuffered,
-            false,
-        )
-    };
+    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+        main.alloc(),
+        NSRect::new(NSPoint::new(100., 100.), NSSize::new(64., 64.)),
+        style,
+        NSBackingStoreType::Buffered,
+        false,
+    );
     unsafe { panel.setReleasedWhenClosed(false) };
     let view = panel.contentView().expect("Panel content view");
     let raw = AppKitWindowHandle::new(std::ptr::NonNull::from(&*view).cast());
@@ -49,12 +47,12 @@ fn main() {
         NSWindowStyleMask::NonactivatingPanel | NSWindowStyleMask::Miniaturizable
     );
     for kind in [
-        objc2_app_kit::NSWindowButton::NSWindowCloseButton,
-        objc2_app_kit::NSWindowButton::NSWindowMiniaturizeButton,
-        objc2_app_kit::NSWindowButton::NSWindowZoomButton,
+        objc2_app_kit::NSWindowButton::CloseButton,
+        objc2_app_kit::NSWindowButton::MiniaturizeButton,
+        objc2_app_kit::NSWindowButton::ZoomButton,
     ] {
         if let Some(button) = panel.standardWindowButton(kind) {
-            assert!(unsafe { button.isHidden() });
+            assert!(button.isHidden());
         }
     }
     panel.orderFront(None);
@@ -62,7 +60,7 @@ fn main() {
     panel.miniaturize(None);
     settle();
     assert_eq!(window_minimized(handle), Some(true));
-    unsafe { panel.deminiaturize(None) };
+    panel.deminiaturize(None);
     settle();
     assert_eq!(window_minimized(handle), Some(false));
     panel.orderOut(None);
@@ -71,7 +69,7 @@ fn main() {
     panel.miniaturize(None);
     settle();
     assert_eq!(window_minimized(handle), Some(true));
-    unsafe { panel.deminiaturize(None) };
+    panel.deminiaturize(None);
     settle();
     assert_eq!(window_minimized(handle), Some(false));
     // Rotor can also run as a tray-only accessory before Settings is opened.
@@ -80,7 +78,7 @@ fn main() {
     panel.miniaturize(None);
     settle();
     assert_eq!(window_minimized(handle), Some(true));
-    unsafe { panel.deminiaturize(None) };
+    panel.deminiaturize(None);
     settle();
     assert_eq!(window_minimized(handle), Some(false));
     panel.orderOut(None);
@@ -90,9 +88,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 fn settle() {
     use objc2_foundation::{NSDate, NSRunLoop};
-    unsafe {
-        NSRunLoop::mainRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(1.));
-    }
+    NSRunLoop::mainRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(1.));
 }
 
 #[cfg(not(target_os = "macos"))]

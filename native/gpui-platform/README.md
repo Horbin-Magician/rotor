@@ -1,7 +1,7 @@
 # Native GPUI platform adapter
 
-Derived from gpui-pre-platform 0.3.3, snapshot of Zed commit
-5b055fa789a8b8d38ac951a6e0cde272f66b4495. Apache-2.0; see LICENSE-APACHE.
+Derived from gpui-pre-platform 0.3.6, snapshot of Zed commit
+bcf6582ce3500df93a8a39366640173e6786cea6. Apache-2.0; see LICENSE-APACHE.
 
 Rotor supports Windows and macOS. This local patch keeps those platform
 constructors and tests unchanged and excludes Linux/FreeBSD and web backends.

@@ -23,11 +23,11 @@ Windows page text stays in `native/windows.nsi` as native localized labels.
 
 ## Regenerate
 
-On Windows, Python 3.10+ and Pillow are enough. This only rewrites the two Windows
+On Windows, Python 3.11+ and Pillow are enough. This only rewrites the two Windows
 bitmaps and uses the installed Segoe UI and Segoe UI Semibold fonts:
 
 ```powershell
-python -m pip install Pillow==11.3.0
+python -m pip install Pillow==13.0.0
 python native/installer/generate-assets.py --platform windows
 ```
 

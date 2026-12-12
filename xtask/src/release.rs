@@ -161,7 +161,8 @@ mod tests {
     use super::*;
     #[test]
     fn manifest_requires_both_signed_platforms_and_preserves_notes() {
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
         let public = pair.pk.to_box().unwrap().to_string();
         let root = tempfile::tempdir().unwrap();
         for suffix in ["x64-setup.exe", "aarch64.app.tar.gz"] {
@@ -252,8 +253,11 @@ mod tests {
     }
     #[test]
     fn encrypted_signing_keys_produce_native_signatures() {
-        let pair =
-            minisign::KeyPair::generate_encrypted_keypair(Some("fixture password".into())).unwrap();
+        let pair = minisign::KeyPair::generate_encrypted_keypair(
+            minisign::KeyAlgorithm::Ed25519,
+            Some("fixture password".into()),
+        )
+        .unwrap();
         let public = pair.pk.to_box().unwrap().to_string();
         let secret = pair.sk.to_box(None).unwrap().to_string();
         let file = tempfile::NamedTempFile::new().unwrap();

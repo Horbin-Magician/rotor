@@ -1,4 +1,4 @@
-use global_hotkey::hotkey::{HotKey, Modifiers};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -65,7 +65,7 @@ impl Shortcut {
         let label = |key: HotKey| {
             let mut parts = Vec::new();
             for (flag, name) in [
-                (Modifiers::SUPER, platform),
+                (Modifiers::META, platform),
                 (Modifiers::CONTROL, "Ctrl"),
                 (Modifiers::ALT, "Alt"),
                 (Modifiers::SHIFT, "Shift"),
@@ -122,9 +122,28 @@ impl Shortcut {
 
 impl fmt::Display for Shortcut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Keep the profile spelling and modifier order stable. global-hotkey
+        // now formats the platform modifier as "meta" instead of "super".
+        fn chord(f: &mut fmt::Formatter<'_>, key: &HotKey) -> fmt::Result {
+            for (flag, name) in [
+                (Modifiers::SHIFT, "shift+"),
+                (Modifiers::CONTROL, "control+"),
+                (Modifiers::ALT, "alt+"),
+                (Modifiers::META, "super+"),
+            ] {
+                if key.mods.contains(flag) {
+                    f.write_str(name)?;
+                }
+            }
+            write!(f, "{}", key.key)
+        }
         match self {
-            Self::Chord(key) => write!(f, "{key}"),
-            Self::Sequence(first, second) => write!(f, "{first} {second}"),
+            Self::Chord(key) => chord(f, key),
+            Self::Sequence(first, second) => {
+                chord(f, first)?;
+                f.write_str(" ")?;
+                chord(f, second)
+            }
             Self::Tap(modifier) => write!(f, "{modifier}"),
             Self::DoubleTap(modifier) => write!(f, "{modifier} {modifier}"),
         }
@@ -181,6 +200,11 @@ fn parse_chord(value: &str) -> Result<HotKey, String> {
         .join("+")
         .parse::<HotKey>()
         .map_err(|_| format!("Invalid key combination “{value}”"))?;
+    // The parser recognizes Fn, but neither the recorder nor the native
+    // shortcut backend can register it as a key.
+    if matches!(chord.key, Code::Fn | Code::FnLock) {
+        return Err(format!("Invalid key combination “{value}”"));
+    }
     if chord.mods.bits().count_ones() as usize + 1 != parts.len() {
         return Err(format!("Repeated modifier in “{value}”"));
     }
@@ -233,6 +257,7 @@ mod tests {
             ("SHIFT", "Shift"),
             ("Cmd + Shift + S", "shift+super+KeyS"),
             ("Win+Space", "super+Space"),
+            ("Meta+K Cmd+Shift+S", "super+KeyK shift+super+KeyS"),
             ("Ctrl + K   Control + s", "control+KeyK control+KeyS"),
             ("ctrl+, alt+.", "control+Comma alt+Period"),
             ("F24 F24", "F24 F24"),
@@ -265,6 +290,8 @@ mod tests {
             "Ctrl+Unknown",
             "Fn",
             "Fn Fn",
+            "Ctrl+Fn",
+            "FnLock",
         ] {
             assert!(value.parse::<Shortcut>().is_err(), "{value}");
         }

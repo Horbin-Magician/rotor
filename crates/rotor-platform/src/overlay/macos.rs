@@ -50,9 +50,9 @@ pub(super) fn enable_pin_minimization(handle: WindowHandle<'_>) -> Result<(), St
     // AppKit can recreate the traffic lights when the style mask changes.
     // Hide them afterwards; the pin toolbar owns its window controls.
     for kind in [
-        NSWindowButton::NSWindowCloseButton,
-        NSWindowButton::NSWindowMiniaturizeButton,
-        NSWindowButton::NSWindowZoomButton,
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
     ] {
         if let Some(button) = window.standardWindowButton(kind) {
             button.setHidden(true);
@@ -110,7 +110,7 @@ pub(super) fn paint_hidden_window(handle: RawWindowHandle) -> Result<(), String>
     // The caller obtained this handle from a live window on this thread.
     let view = unsafe { &*raw.ns_view.as_ptr().cast::<NSView>() };
     let _window = view.window().ok_or("View is not attached to a window")?;
-    let layer = unsafe { view.layer() }.ok_or("Capture window has no backing layer")?;
+    let layer = view.layer().ok_or("Capture window has no backing layer")?;
     // Hidden views are not serviced by ordinary window invalidation. CALayer's
     // display calls GPUI's displayLayer: delegate synchronously, which renders
     // and presents Metal content with the current Core Animation transaction.
@@ -157,12 +157,9 @@ pub(super) fn set_client_bounds(
         (false, true) => Placement::BottomLeft,
         (true, true) => Placement::BottomRight,
     };
-    // The handle borrows a live view on its owning UI thread.
-    unsafe {
-        view.setLayerContentsPlacement(placement);
-        if let Some(layer) = view.layer() {
-            layer.setContentsScale(window.backingScaleFactor());
-        }
+    view.setLayerContentsPlacement(placement);
+    if let Some(layer) = view.layer() {
+        layer.setContentsScale(window.backingScaleFactor());
     }
     frame.origin.x += x as f64 / scale as f64 - client.origin.x;
     frame.origin.y += primary_height - y as f64 / scale as f64 - height - client.origin.y;
@@ -184,7 +181,7 @@ pub(super) fn fit_capture_screen(handle: WindowHandle<'_>, display_id: u32) -> R
     let window = view.window().ok_or("View is not attached to a window")?;
     // A capture mask must replace the desktop in one step, without AppKit's
     // popup fade changing the apparent brightness of the frozen screenshot.
-    unsafe { window.setAnimationBehavior(NSWindowAnimationBehavior::None) };
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     // GPUI's titlebar: None still uses Titled | FullSizeContentView on macOS.
     // Remove those flags so AppKit does not constrain the mask below the menu
     // bar. Preserve the popup's nonactivating panel behavior.
@@ -237,7 +234,7 @@ pub(super) fn exclude_from_capture(handle: WindowHandle<'_>) -> Result<(), Strin
     view(handle)?
         .window()
         .ok_or("View is not attached to a window")?
-        .setSharingType(NSWindowSharingType::NSWindowSharingNone);
+        .setSharingType(NSWindowSharingType::None);
     Ok(())
 }
 
@@ -258,14 +255,12 @@ impl SelectionFrame {
         let primary_height = CGDisplay::main().bounds().size.height;
         let scale = scale as f64;
         let (r, g, b) = color;
-        let color = unsafe {
-            NSColor::colorWithSRGBRed_green_blue_alpha(
-                r as f64 / 255.,
-                g as f64 / 255.,
-                b as f64 / 255.,
-                1.,
-            )
-        };
+        let color = NSColor::colorWithSRGBRed_green_blue_alpha(
+            r as f64 / 255.,
+            g as f64 / 255.,
+            b as f64 / 255.,
+            1.,
+        );
         let mut frame = Self(Vec::with_capacity(strips.len()));
         for &(x, y, width, height) in strips {
             let (width, height) = (width as f64 / scale, height as f64 / scale);
@@ -278,28 +273,26 @@ impl SelectionFrame {
                     mtm.alloc(),
                     rect,
                     NSWindowStyleMask::Borderless,
-                    NSBackingStoreType::NSBackingStoreBuffered,
+                    NSBackingStoreType::Buffered,
                     false,
                 )
             };
             // Retained is the sole owner; Drop closes the window.
-            unsafe {
-                window.setReleasedWhenClosed(false);
-                window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-                window.setCollectionBehavior(
-                    NSWindowCollectionBehavior::CanJoinAllSpaces
-                        | NSWindowCollectionBehavior::FullScreenAuxiliary
-                        | NSWindowCollectionBehavior::Stationary
-                        | NSWindowCollectionBehavior::IgnoresCycle,
-                );
-            }
+            unsafe { window.setReleasedWhenClosed(false) };
+            window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+            window.setCollectionBehavior(
+                NSWindowCollectionBehavior::CanJoinAllSpaces
+                    | NSWindowCollectionBehavior::FullScreenAuxiliary
+                    | NSWindowCollectionBehavior::Stationary
+                    | NSWindowCollectionBehavior::IgnoresCycle,
+            );
             window.setBackgroundColor(Some(&color));
             window.setOpaque(true);
             window.setHasShadow(false);
             window.setIgnoresMouseEvents(true);
-            window.setSharingType(NSWindowSharingType::NSWindowSharingNone);
+            window.setSharingType(NSWindowSharingType::None);
             window.setLevel(NSStatusWindowLevel);
-            unsafe { window.orderFrontRegardless() };
+            window.orderFrontRegardless();
             frame.0.push(window);
         }
         Ok(frame)

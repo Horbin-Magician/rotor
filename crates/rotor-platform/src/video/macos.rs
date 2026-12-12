@@ -2,7 +2,7 @@ use block2::RcBlock;
 use objc2::{
     class,
     encode::{Encode, Encoding, RefEncode},
-    msg_send, msg_send_id,
+    msg_send,
     rc::{autoreleasepool, Retained},
     runtime::{AnyObject, Bool},
 };
@@ -140,7 +140,7 @@ impl NativeMp4Writer {
                 .as_ref()
                 .ok_or("AVFileTypeMPEG4 symbol unavailable")?;
             let mut err: *mut NSError = ptr::null_mut();
-            let writer: Option<Retained<AnyObject>> = msg_send_id![
+            let writer: Option<Retained<AnyObject>> = msg_send![
                 class!(AVAssetWriter),
                 assetWriterWithURL: &*url,
                 fileType: file_type,
@@ -214,7 +214,7 @@ impl NativeMp4Writer {
             let media_type = AVMediaTypeVideo
                 .as_ref()
                 .ok_or("AVMediaTypeVideo unavailable")?;
-            let input: Option<Retained<AnyObject>> = msg_send_id![
+            let input: Option<Retained<AnyObject>> = msg_send![
                 class!(AVAssetWriterInput),
                 assetWriterInputWithMediaType: media_type,
                 outputSettings: &*output_settings
@@ -250,7 +250,7 @@ impl NativeMp4Writer {
                 ),
             ]);
 
-            let adaptor: Option<Retained<AnyObject>> = msg_send_id![
+            let adaptor: Option<Retained<AnyObject>> = msg_send![
                 class!(AVAssetWriterInputPixelBufferAdaptor),
                 assetWriterInputPixelBufferAdaptorWithAssetWriterInput: &*input,
                 sourcePixelBufferAttributes: &*pb_attrs
@@ -450,7 +450,7 @@ unsafe fn make_dict(entries: &[(&NSString, *const AnyObject)]) -> Retained<AnyOb
         .map(|(k, _)| *k as *const NSString as *const AnyObject)
         .collect();
     let values: Vec<*const AnyObject> = entries.iter().map(|(_, v)| *v).collect();
-    msg_send_id![
+    msg_send![
         class!(NSDictionary),
         dictionaryWithObjects: values.as_ptr(),
         forKeys: keys.as_ptr(),
@@ -459,7 +459,7 @@ unsafe fn make_dict(entries: &[(&NSString, *const AnyObject)]) -> Retained<AnyOb
 }
 
 unsafe fn writer_error(writer: &AnyObject, fallback: &str) -> String {
-    let error: Option<Retained<NSError>> = msg_send_id![writer, error];
+    let error: Option<Retained<NSError>> = msg_send![writer, error];
     match error {
         Some(err) => {
             let desc = err.localizedDescription().to_string();

@@ -179,7 +179,7 @@ fn wait_until_released(
 pub fn clipboard_change_count() -> Option<isize> {
     use objc2_app_kit::NSPasteboard;
 
-    Some(unsafe { NSPasteboard::generalPasteboard().changeCount() })
+    Some(NSPasteboard::generalPasteboard().changeCount())
 }
 
 #[cfg(target_os = "windows")]

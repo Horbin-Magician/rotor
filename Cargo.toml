@@ -20,9 +20,9 @@ default-members = ["crates/rotor-desktop"]
 version = "3.4.0"
 
 [workspace.dependencies]
-gpui-kit = { version = "=0.6.1", default-features = false, features = ["component", "assets"] }
-gpui = { package = "gpui-pre", version = "=0.3.3" }
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.3" }
+gpui-kit = { version = "=0.6.6", default-features = false, features = ["component", "assets"] }
+gpui = { package = "gpui-pre", version = "=0.3.6" }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.6" }
 rotor-common = { path = "crates/rotor-common" }
 rotor-runtime = { path = "crates/rotor-runtime" }
 rotor-platform = { path = "crates/rotor-platform" }
@@ -48,15 +48,15 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 url = "2.5"
 semver = "1"
 sha2 = "0.10"
-global-hotkey = "=0.7.0"
+global-hotkey = "=0.11.0"
 raw-window-handle = "=0.6.2"
-plist = "=1.9.0"
-libc = "=0.2.186"
+plist = "=1.10.5"
+libc = "=0.2.191"
 tar = "=0.4.46"
-flate2 = "=1.1.9"
+flate2 = "=1.1.11"
 # Per-crate Win32 feature lists stay local; only the version is shared.
 windows = "0.61.3"
-winreg = "=0.55.0"
+winreg = "=0.56.0"
 
 # Long capture matches every sampled frame; unoptimized pixel loops make the
 # sampling interval long enough to lose the overlap in development builds.

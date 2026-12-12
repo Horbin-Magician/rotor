@@ -21,7 +21,7 @@ use windows::Win32::{
 };
 
 const MN_GETHMENU: u32 = 0x01e1;
-// tray-icon =0.21.3 uses this notification on its private owner window.
+// tray-icon =0.28.0 uses this notification on its private owner window.
 // Handle menu-opening clicks while preserving Windows' animation preferences.
 const TRAY_ICON_CALLBACK: u32 = 6002;
 const TRAY_MENU_FLAGS: TRACK_POPUP_MENU_FLAGS =

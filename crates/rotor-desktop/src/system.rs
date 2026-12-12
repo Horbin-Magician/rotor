@@ -1,4 +1,6 @@
 mod gestures;
+#[cfg(target_os = "windows")]
+use crate::tray_menu::NativeTray as TrayIcon;
 use async_channel::{Receiver, Sender};
 use gestures::{Gestures, Press, needs_observer, permanent, prefix};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
@@ -19,8 +21,10 @@ use std::{
     },
     time::Instant,
 };
+#[cfg(target_os = "macos")]
+use tray_icon::TrayIcon;
+use tray_icon::TrayIconBuilder;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
-use tray_icon::{TrayIcon, TrayIconBuilder};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -200,13 +204,15 @@ impl SystemServices {
         let (width, height) = image.dimensions();
         let icon = tray_icon::Icon::from_rgba(image.into_raw(), width, height)
             .map_err(|error| error.to_string())?;
-        let tray = TrayIconBuilder::new()
-            .with_icon(icon)
-            // Let macOS render the alpha mask in the menu bar's native monochrome color.
-            .with_icon_as_template(cfg!(target_os = "macos"))
-            .with_tooltip(rotor_common::native_app::PRODUCT_NAME)
-            .build()
-            .map_err(|error| error.to_string())?;
+        let builder = TrayIconBuilder::new().with_tooltip(rotor_common::native_app::PRODUCT_NAME);
+        // Let macOS render the alpha mask in the menu bar's native monochrome color.
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(icon);
+        #[cfg(target_os = "windows")]
+        let builder = builder.with_icon(icon);
+        let tray = builder.build().map_err(|error| error.to_string())?;
+        #[cfg(target_os = "windows")]
+        let tray = TrayIcon::new(tray);
         let mut backend = NativeBackend {
             manager: GlobalHotKeyManager::new().map_err(|error| error.to_string())?,
             enabled: enable_hotkeys,
@@ -482,13 +488,14 @@ impl SystemServices {
             .map(|(item, command)| (item.id().clone(), *command))
             .collect();
         #[cfg(target_os = "windows")]
-        let menu = crate::tray_menu::NativeMenu::new(menu, config)?;
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        self.tray.set_menu(menu, config)?;
+        #[cfg(target_os = "macos")]
+        self.tray.set_menu(Some(Box::new(menu)));
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if let Some((_, command)) = actions.iter().find(|(id, _)| *id == event.id) {
                 commands.request(*command);
             }
-        }));
-        self.tray.set_menu(Some(Box::new(menu)));
+        })));
         Ok(())
     }
     pub fn stop_events(&mut self) {
@@ -500,7 +507,7 @@ impl SystemServices {
         }
         self.pending = None;
         GlobalHotKeyEvent::set_event_handler(None::<fn(GlobalHotKeyEvent)>);
-        MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
+        MenuEvent::set_event_handler(None);
     }
 }
 impl Drop for SystemServices {

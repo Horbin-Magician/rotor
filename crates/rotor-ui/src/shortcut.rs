@@ -61,7 +61,7 @@ pub(crate) fn recorded_key(event: &Keystroke, local: bool) -> Result<Option<HotK
     mods.set(Modifiers::CONTROL, event.modifiers.control);
     mods.set(Modifiers::ALT, event.modifiers.alt);
     mods.set(Modifiers::SHIFT, event.modifiers.shift || shifted);
-    mods.set(Modifiers::SUPER, event.modifiers.platform);
+    mods.set(Modifiers::META, event.modifiers.platform);
     let key = name
         .parse::<HotKey>()
         .map_err(|_| "Unsupported shortcut key")?;

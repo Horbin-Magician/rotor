@@ -5,13 +5,13 @@ use resvg::{
     tiny_skia::{ColorU8, FilterQuality, Pixmap, PixmapPaint, Transform},
     usvg,
 };
-use std::{fmt::Write, sync::Arc};
+use std::fmt::Write;
 
 // Budget for one RGBA output buffer; sampling and annotation buffers are additional.
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 
 pub struct Renderer {
-    fonts: Arc<usvg::fontdb::Database>,
+    fonts: Option<usvg::FontdbResolver>,
     /// The family text annotations actually request: `FONT_FAMILY` when it is
     /// installed, otherwise the first available family.
     font_family: String,
@@ -19,7 +19,7 @@ pub struct Renderer {
 impl Renderer {
     pub fn without_fonts() -> Self {
         Self {
-            fonts: Arc::new(usvg::fontdb::Database::new()),
+            fonts: None,
             font_family: FONT_FAMILY.to_owned(),
         }
     }
@@ -52,7 +52,7 @@ impl Renderer {
         fonts.set_sans_serif_family(font_family.clone());
         fonts.set_serif_family(font_family.clone());
         Ok(Self {
-            fonts: Arc::new(fonts),
+            fonts: Some(usvg::FontdbResolver::new(move || fonts)),
             font_family,
         })
     }
@@ -82,22 +82,30 @@ impl Renderer {
         if scene.annotations.is_empty() {
             return Ok(result);
         }
-        if scene.has_text() && self.fonts.faces().next().is_none() {
-            return Err("Annotation font is unavailable".into());
+        let mut resolvers = usvg::Resolvers::default();
+        if scene.has_text() {
+            resolvers.font = self
+                .fonts
+                .as_ref()
+                .ok_or("Annotation font is unavailable")?;
         }
         let options = usvg::Options {
             font_family: self.font_family.clone(),
-            fontdb: self.fonts.clone(),
             ..Default::default()
         };
-        let tree = usvg::Tree::from_str(&svg(scene, &self.font_family, source), &options)
-            .map_err(|error| error.to_string())?;
+        let tree =
+            usvg::Tree::from_str(&svg(scene, &self.font_family, source), &options, &resolvers)
+                .map_err(|error| error.to_string())?;
         let sx = output.width as f32 / scene.crop.width as f32;
         let sy = output.height as f32 / scene.crop.height as f32;
         let tx = -(scene.crop.x as f32) * sx;
         let ty = -(scene.crop.y as f32) * sy;
         let transform = Transform::from_row(sx, 0., 0., sy, tx, ty);
-        let Some(bounds) = tree.root().abs_layer_bounding_box().transform(transform) else {
+        let Some(bounds) = tree
+            .root()
+            .abs_layer_bounding_box()
+            .and_then(|bounds| bounds.transform(transform))
+        else {
             return Ok(result);
         };
         let left = (bounds.x().floor() - 1.).max(0.).min(output.width as f32) as u32;

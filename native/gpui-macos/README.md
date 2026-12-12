@@ -2,8 +2,13 @@
 
 Derived from gpui-pre-macos 0.3.3, snapshot of Zed commit
 5b055fa789a8b8d38ac951a6e0cde272f66b4495. Apache-2.0; see LICENSE-APACHE.
-Source files and the normalized manifest are retained from the published crate;
-publishing this local copy is disabled.
+The local backend targets gpui-pre 0.3.6. It incorporates the dispatcher,
+system power callbacks and window visibility support from gpui-pre-macos
+0.3.6 (Zed commit bcf6582ce3500df93a8a39366640173e6786cea6) while retaining
+Rotor's Foundation bridge and keyboard routing. Publishing is disabled.
+Keep cocoa at 0.26.0 until the remaining AppKit calls have moved to objc2.
+The local backend denies deprecated APIs, including the AppKit bindings
+deprecated in cocoa 0.26.1.
 
 Rotor patches `MacWindow::drop` to release `accesskit_adapter` before closing
 the native window. The adapter retains the window's content view, which owns

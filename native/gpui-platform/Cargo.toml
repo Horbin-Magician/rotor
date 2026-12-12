@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-pre-platform"
-version = "0.3.3"
+version = "0.3.6"
 build = false
 publish = true
 autolib = false
@@ -20,7 +20,7 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Zed's `gpui_platform` crate (gpui-pre snapshot of zed@5b055fa)"
+description = "Zed's `gpui_platform` crate (gpui-pre snapshot of zed@bcf6582)"
 readme = false
 license = "Apache-2.0"
 repository = "https://github.com/zed-industries/zed"
@@ -29,7 +29,7 @@ resolver = "2"
 [package.metadata.gpui-pre]
 zed-crate = "gpui_platform"
 zed-version = "0.1.0"
-zed-rev = "5b055fa789a8b8d38ac951a6e0cde272f66b4495"
+zed-rev = "bcf6582ce3500df93a8a39366640173e6786cea6"
 
 [features]
 bench-support = [
@@ -38,6 +38,7 @@ bench-support = [
 ]
 default = []
 font-kit = ["gpui_macos/font-kit"]
+inspector = ["gpui/inspector"]
 runtime_shaders = ["gpui_macos/runtime_shaders"]
 screen-capture = [
     "gpui/screen-capture",
@@ -55,25 +56,26 @@ x11 = []
 [lib]
 name = "gpui_platform"
 path = "gpui_platform.rs"
+doctest = false
 
 [dependencies.gpui]
-version = "=0.3.3"
+version = "=0.3.6"
 default-features = false
 package = "gpui-pre"
 
 [target.'cfg(target_os = "macos")'.dependencies.gpui_macos]
-version = "=0.3.3"
+version = "=0.3.6"
 default-features = false
 package = "gpui-pre-macos"
 
 [target.'cfg(target_os = "windows")'.dependencies.gpui]
-version = "=0.3.3"
+version = "=0.3.6"
 features = ["windows-manifest"]
 default-features = false
 package = "gpui-pre"
 
 [target.'cfg(target_os = "windows")'.dependencies.gpui_windows]
-version = "=0.3.3"
+version = "=0.3.6"
 default-features = false
 package = "gpui-pre-windows"
 

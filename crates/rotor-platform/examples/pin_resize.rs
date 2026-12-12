@@ -12,18 +12,16 @@ fn main() {
 
     let main = MainThreadMarker::new().expect("Run on the main thread");
     let app = NSApplication::sharedApplication(main);
-    unsafe { app.finishLaunching() };
-    let panel = unsafe {
-        NSPanel::initWithContentRect_styleMask_backing_defer(
-            main.alloc(),
-            NSRect::new(NSPoint::new(100., 100.), NSSize::new(200., 200.)),
-            NSWindowStyleMask::Titled
-                | NSWindowStyleMask::FullSizeContentView
-                | NSWindowStyleMask::NonactivatingPanel,
-            NSBackingStoreType::NSBackingStoreBuffered,
-            false,
-        )
-    };
+    app.finishLaunching();
+    let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+        main.alloc(),
+        NSRect::new(NSPoint::new(100., 100.), NSSize::new(200., 200.)),
+        NSWindowStyleMask::Titled
+            | NSWindowStyleMask::FullSizeContentView
+            | NSWindowStyleMask::NonactivatingPanel,
+        NSBackingStoreType::Buffered,
+        false,
+    );
     unsafe { panel.setReleasedWhenClosed(false) };
     let view = panel.contentView().unwrap();
     view.setWantsLayer(true);
@@ -50,12 +48,10 @@ fn main() {
             (client.size.height * scale as f64).round() as u32,
         );
         assert_eq!(actual, (x, y, width, height));
-        unsafe {
-            assert_eq!(view.layerContentsPlacement(), placement);
-            let layer = view.layer().unwrap();
-            assert_ne!(layer.contentsGravity().to_string(), "resize");
-            assert_eq!(layer.contentsScale(), panel.backingScaleFactor());
-        }
+        assert_eq!(view.layerContentsPlacement(), placement);
+        let layer = view.layer().unwrap();
+        assert_ne!(layer.contentsGravity().to_string(), "resize");
+        assert_eq!(layer.contentsScale(), panel.backingScaleFactor());
     }
     println!("Native pin resize geometry, unscaled layer placement and backing scale passed");
 }

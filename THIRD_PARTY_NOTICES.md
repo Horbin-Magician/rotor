@@ -7,10 +7,10 @@ Rotor is MIT licensed; the project license is distributed as `licenses/Rotor-LIC
 - Google Material Design search icons: Apache-2.0. Original license is retained
   as `licenses/Material-Icons-LICENSE`; source is
   https://github.com/google/material-design-icons.
-- GPUI platform adapter: derived from gpui-pre-platform 0.3.3, Apache-2.0.
+- GPUI platform adapter: derived from gpui-pre-platform 0.3.6, Apache-2.0.
   See `native/gpui-platform/README.md`; original license is retained as
   `licenses/GPUI-Platform-LICENSE`.
-- GPUI macOS backend: derived from gpui-pre-macos 0.3.3, Apache-2.0.
+- GPUI macOS backend: derived from gpui-pre-macos 0.3.3 and 0.3.6, Apache-2.0.
   See `native/gpui-macos/README.md`; original license is retained as
   `licenses/GPUI-macOS-LICENSE`.
 - ONNX Runtime 1.24.2: Microsoft, MIT. Original license and third-party notices
