@@ -6,8 +6,6 @@ edition = "2021"
 [dependencies]
 raw-window-handle.workspace = true
 arboard = "=3.6.1"
-getrandom = "0.4"
-serde_json.workspace = true
 url.workspace = true
 encoding_rs = "0.8.35"
 plist.workspace = true

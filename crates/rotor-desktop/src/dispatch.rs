@@ -204,7 +204,7 @@ pub(crate) fn handle_event(event: RuntimeEvent, cx: &mut App) {
     }
 }
 
-/// Execute one command from the tray, a hotkey or another process instance.
+/// Execute one command from the tray or a hotkey.
 pub(crate) fn dispatch_command(command: Command, cx: &mut App) {
     // Keep draining runtime coordination while a save
     // finishes, but don't begin another tool operation.

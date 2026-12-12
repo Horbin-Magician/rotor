@@ -25,7 +25,7 @@ use rotor_platform::single_instance::{Instance, InstanceGuard};
 use rotor_runtime::{ServiceOptions, Services};
 use shell::apply_theme;
 use std::{cell::Cell, collections::HashMap, error::Error, path::PathBuf, rc::Rc, sync::Arc};
-use system::{Command, CommandBus, SystemServices};
+use system::{CommandBus, SystemServices};
 
 fn run() -> Result<(), Box<dyn Error>> {
     logging::start_clock();
@@ -76,20 +76,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
-    let (commands, command_receiver) = CommandBus::new();
-    let activate = commands.clone();
     let acquire = if args.has("--wait-for-instance") {
-        InstanceGuard::acquire_after_exit(
-            &directory,
-            std::time::Duration::from_secs(8),
-            move || activate.request(Command::ShowSettings),
-        )
+        InstanceGuard::acquire_after_exit(&directory, std::time::Duration::from_secs(8))
     } else {
-        InstanceGuard::acquire(&directory, move || activate.request(Command::ShowSettings))
+        InstanceGuard::acquire(&directory)
     };
     let instance = match acquire? {
         Instance::Primary(guard) => guard,
-        Instance::ActivatedExisting => return Ok(()),
+        Instance::AlreadyRunning => return Ok(()),
     };
     let _logging = match logging::initialize(&directory) {
         Ok(guard) => Some(guard),
@@ -139,14 +133,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         !rotor_common::native_app::PRODUCTION && !args.has("--production-shortcuts");
     let failed = Rc::new(Cell::new(false));
     let startup_failed = failed.clone();
+    let (commands, command_receiver) = CommandBus::new();
     let application = gpui_kit::application()
         .with_assets(rotor_ui::UiAssets)
         .with_quit_mode(QuitMode::Explicit);
-    application.on_reopen(|cx| {
-        if cx.try_global::<ShellState>().is_some() {
-            let _ = show_settings(cx);
-        }
-    });
     application.run(move |cx| {
         gpui_kit::init(cx);
         rotor_ui::configure_theme(cx);
@@ -247,7 +237,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             async {}
         });
         cx.global_mut::<ShellState>()._quit = Some(quit);
-        let _ = cx.global::<ShellState>().services.restore_pins();
+        if let Err(error) = cx.global::<ShellState>().services.restore_pins() {
+            pins::restore_warning(error, cx);
+        }
         let task = cx.spawn(async move |cx| {
             loop {
                 let command = command_receiver.recv();

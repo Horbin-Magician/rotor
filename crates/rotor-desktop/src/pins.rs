@@ -46,6 +46,10 @@ pub fn stop(cx: &mut App) {
     state.pins.restoring = None;
     state.pins.deferred.clear();
 }
+pub fn restore_warning(error: String, cx: &mut App) {
+    log::warn!("Pin restore: {error}");
+    crate::publish_warning(error, cx);
+}
 fn activate_pin(window: &mut Window) -> Result<(), String> {
     // Hidden GPUI windows retain an initial placement. Applying it on first
     // activation would overwrite the calibrated client bounds (or later moves).
@@ -121,7 +125,7 @@ pub fn handle_event(event: &RuntimeEvent, cx: &mut App) {
                     restored.warnings.len()
                 );
                 if !restored.warnings.is_empty() {
-                    crate::publish_warning(restored.warnings.join("\n"), cx);
+                    restore_warning(restored.warnings.join("\n"), cx);
                 }
                 let pins = restored.pins.clone();
                 let task = cx.spawn(async move |cx| {
@@ -145,7 +149,7 @@ pub fn handle_event(event: &RuntimeEvent, cx: &mut App) {
                         {
                             cx.global_mut::<ShellState>().monitors = monitors
                         }
-                        Err(error) => crate::capture::report(error, cx),
+                        Err(error) => restore_warning(error, cx),
                         _ => {}
                     });
                     for source in pins {
@@ -169,13 +173,13 @@ pub fn handle_event(event: &RuntimeEvent, cx: &mut App) {
                                 cx.global_mut::<ShellState>().pins.deferred.push(pin);
                                 drain_deferred(cx);
                             }
-                            Err(error) => crate::publish_warning(format!("Pin {id}: {error}"), cx),
+                            Err(error) => restore_warning(format!("Pin {id}: {error}"), cx),
                         });
                     }
                 });
                 cx.global_mut::<ShellState>().pins.restoring = Some(task);
             }
-            Err(error) => crate::capture::report(error.clone(), cx),
+            Err(error) => restore_warning(error.clone(), cx),
         }
     }
     for (handle, view) in views(cx) {
@@ -213,8 +217,9 @@ pub fn drain_deferred(cx: &mut App) {
             continue;
         }
         let visible = !pin.config.minimized;
+        let activate = pin.activate;
         match open(pin, cx) {
-            Ok((handle, activate)) if visible => {
+            Ok(handle) if visible => {
                 let _ = handle.update(cx, |_, window, _| {
                     if let Err(error) = crate::capture::show(window) {
                         log::warn!("Could not show restored pin: {error}");
@@ -224,23 +229,24 @@ pub fn drain_deferred(cx: &mut App) {
                     }
                 });
             }
-            Ok((handle, _)) => {
+            Ok(handle) => {
                 // enable_pin_taskbar/enable_pin_minimization already gave the
                 // window a taskbar or Dock entry to be restored from.
                 let _ = handle.update(cx, |_, window, _| window.minimize_window());
             }
-            Err(error) => crate::capture::report(error, cx),
+            Err(error) if activate => crate::capture::report(error, cx),
+            Err(error) => restore_warning(error, cx),
         }
     }
 }
-fn open(pin: DeferredPin, cx: &mut App) -> Result<(AnyWindowHandle, bool), String> {
+fn open(pin: DeferredPin, cx: &mut App) -> Result<AnyWindowHandle, String> {
     let DeferredPin {
         image,
         mut config,
         id,
         pending,
         error,
-        activate,
+        ..
     } = pin;
     let preferred = config
         .mask_label
@@ -503,7 +509,7 @@ fn open(pin: DeferredPin, cx: &mut App) -> Result<(AnyWindowHandle, bool), Strin
     {
         let _ = view.update(cx, |view, cx| view.persist_geometry(cx));
     }
-    Ok((*handle, activate))
+    Ok(*handle)
 }
 
 fn snap_move(
