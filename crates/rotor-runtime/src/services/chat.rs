@@ -9,22 +9,39 @@ impl Services {
         {
             return Err("Enter a message first".into());
         }
-        let config = EngineConfig::from_config(&self.settings());
+        // Keep complete turns together. Never silently trim a prompt or send
+        // an orphaned assistant answer just to fit a request.
+        const MAX_CONTEXT_BYTES: usize = 16 * 1024 * 1024;
+        if messages
+            .iter()
+            .map(|turn| turn.content.len())
+            .sum::<usize>()
+            > MAX_CONTEXT_BYTES
+        {
+            return Err(
+                "Conversation exceeds 16 MiB. Reopen search to start a new conversation.".into(),
+            );
+        }
+        let config = EngineConfig::from_config(&self.settings_snapshot());
         let events = self.events.clone();
         let runtime = self.runtime();
         self.chat.begin(
             || self.ensure_running(),
-            move |id, _| {
+            move |id, current| {
                 runtime.spawn(async move {
+                    let progress = current.clone();
                     let relay = ProgressRelay::start(
                         events.clone(),
-                        || true,
+                        move || progress.is_current(id),
                         move |event| RuntimeEvent::Chat { id, event },
                     );
                     let result = engine::chat_with_config(&config, &messages, relay.callback())
                         .await
                         .map_err(|error| config.redact_error(error.to_string()));
                     relay.finish().await;
+                    if !current.is_current(id) {
+                        return;
+                    }
                     let _ = events.send(RuntimeEvent::ChatFinished { id, result }).await;
                 })
             },

@@ -1,12 +1,10 @@
 use std::error::Error;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::LazyLock;
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
-
-use crate::file_path;
 
 pub type Config = HashMap<String, String>;
 
@@ -94,7 +92,6 @@ pub struct AppConfig {
     document: toml::Table,
     config: Config,
     path: Option<PathBuf>,
-    load_error: Option<String>,
 }
 
 /// Read scalars as their TOML text so a hand-edited `zoom_delta = 2` or
@@ -112,28 +109,6 @@ fn scalar_text(value: &toml::Value) -> Option<String> {
 }
 
 impl AppConfig {
-    fn new() -> AppConfig {
-        let directory = file_path::get_userdata_path();
-        match directory.as_deref().map(Self::load_from) {
-            Some(Ok(config)) => config,
-            result => {
-                let message = match result {
-                    Some(Err(error)) => error.to_string(),
-                    _ => "data directory unavailable".to_string(),
-                };
-                log::error!(
-                    "Configuration is read-only until its load error is resolved: {message}"
-                );
-                Self {
-                    document: toml::Table::new(),
-                    config: HashMap::new(),
-                    path: directory.map(|path| path.join("config.toml")),
-                    load_error: Some(message),
-                }
-            }
-        }
-    }
-
     /// Explicit-path service used by the native shell and isolated tests.
     /// Corrupt or unreadable files are never silently replaced with defaults.
     pub fn load_from(directory: &Path) -> Result<Self, Box<dyn Error>> {
@@ -155,16 +130,10 @@ impl AppConfig {
             document,
             config,
             path: Some(path),
-            load_error: None,
         })
     }
 
     fn save_candidate(&self, document: &toml::Table) -> Result<(), Box<dyn Error>> {
-        if let Some(error) = &self.load_error {
-            return Err(
-                std::io::Error::other(format!("configuration load failed: {error}")).into(),
-            );
-        }
         let path = self
             .path
             .as_deref()
@@ -174,17 +143,6 @@ impl AppConfig {
             toml::to_string_pretty(document)?.as_bytes(),
         )?;
         Ok(())
-    }
-
-    pub fn shared_global() -> Arc<Mutex<AppConfig>> {
-        Arc::clone(&INSTANCE)
-    }
-
-    pub fn lock_global() -> MutexGuard<'static, AppConfig> {
-        INSTANCE.lock().unwrap_or_else(|poisoned| {
-            log::error!("AppConfig lock poisoned; recovering inner state");
-            poisoned.into_inner()
-        })
     }
 
     pub fn set(&mut self, k: String, v: String) -> Result<(), Box<dyn Error>> {
@@ -226,9 +184,6 @@ impl AppConfig {
         self.path.as_deref().and_then(Path::parent)
     }
 }
-
-static INSTANCE: LazyLock<Arc<Mutex<AppConfig>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(AppConfig::new())));
 
 #[cfg(test)]
 mod tests {
@@ -327,7 +282,6 @@ mod tests {
             document: toml::Table::new(),
             config: HashMap::from([("language".to_string(), "1".to_string())]),
             path: None,
-            load_error: None,
         };
 
         assert_eq!(
@@ -342,7 +296,6 @@ mod tests {
             document: toml::Table::new(),
             config: HashMap::new(),
             path: None,
-            load_error: None,
         };
 
         assert_eq!(

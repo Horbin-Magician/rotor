@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 pub struct TranslatorView {
     services: Arc<Services>,
-    config: Config,
+    config: Arc<Config>,
     input: Entity<TextareaState>,
     focus: FocusHandle,
     selection_mode: bool,
@@ -51,7 +51,7 @@ impl TranslatorView {
         });
         input.update(cx, |input, cx| input.focus(window, cx));
         let mut view = Self {
-            config: services.settings(),
+            config: services.settings_snapshot(),
             services,
             input,
             focus: cx.focus_handle(),

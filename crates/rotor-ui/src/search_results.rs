@@ -11,6 +11,7 @@ pub struct SearchResults {
     pub loading: bool,
     pub replacing: bool,
     pub exhausted: bool,
+    complete_empty: bool,
     active: Option<(QueryId, String)>,
     icon_generation: Option<QueryId>,
 }
@@ -29,8 +30,13 @@ impl SearchResults {
             self.icon_generation = None;
         }
         self.active = Some((id, query));
+        self.complete_empty = false;
         self.loading = true;
         self.replacing = !append;
+    }
+
+    pub fn can_fallback(&self, text: &str) -> bool {
+        self.complete_empty && self.active.as_ref().is_some_and(|(_, query)| query == text)
     }
 
     pub fn accepts_icons(&self, id: QueryId) -> bool {
@@ -38,10 +44,11 @@ impl SearchResults {
     }
 
     pub fn accept(&mut self, batch: &SearchBatch) -> bool {
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|(id, query)| *id == batch.id && *query == batch.query)
+        if !self.loading
+            || !self
+                .active
+                .as_ref()
+                .is_some_and(|(id, query)| *id == batch.id && *query == batch.query)
         {
             return false;
         }
@@ -54,6 +61,9 @@ impl SearchResults {
         self.loading = false;
         self.replacing = false;
         self.exhausted = batch.items.is_empty();
+        self.complete_empty = !batch.append
+            && self.exhausted
+            && batch.outcome == rotor_runtime::SearchOutcome::Complete;
         let mut paths: HashSet<_> = self
             .items
             .iter()
@@ -89,6 +99,7 @@ mod tests {
         let mut results = SearchResults::default();
         results.begin(QueryId(1), "same".into(), false);
         results.accept(&SearchBatch {
+            outcome: rotor_runtime::SearchOutcome::Complete,
             id: QueryId(1),
             query: "same".into(),
             items: vec![item("first")],
@@ -97,6 +108,7 @@ mod tests {
         assert!(results.accepts_icons(QueryId(1)));
         results.begin(QueryId(2), "same".into(), true);
         results.accept(&SearchBatch {
+            outcome: rotor_runtime::SearchOutcome::Complete,
             id: QueryId(2),
             query: "same".into(),
             items: vec![item("second")],
@@ -108,6 +120,7 @@ mod tests {
         assert!(!results.accepts_icons(QueryId(1)));
         results.begin(QueryId(4), "same".into(), false);
         results.accept(&SearchBatch {
+            outcome: rotor_runtime::SearchOutcome::Complete,
             id: QueryId(4),
             query: "same".into(),
             items: vec![item("fresh")],
@@ -124,6 +137,7 @@ mod tests {
         let mut results = SearchResults::default();
         results.begin(QueryId(2), "fixture".into(), false);
         let mut batch = SearchBatch {
+            outcome: rotor_runtime::SearchOutcome::Complete,
             id: QueryId(1),
             query: "fixture".into(),
             items: vec![item("fixture")],
@@ -141,6 +155,7 @@ mod tests {
         let mut results = SearchResults::default();
         results.begin(QueryId(2), "same".into(), false);
         assert!(!results.accept(&SearchBatch {
+            outcome: rotor_runtime::SearchOutcome::Complete,
             id: QueryId(1),
             query: "same".into(),
             items: vec![item("old")],
@@ -154,6 +169,7 @@ mod tests {
         let mut results = SearchResults::default();
         results.begin(QueryId(1), "a".into(), false);
         results.accept(&SearchBatch {
+            outcome: rotor_runtime::SearchOutcome::Complete,
             id: QueryId(1),
             query: "a".into(),
             items: (0..80).map(|id| item(&id.to_string())).collect(),
@@ -161,6 +177,7 @@ mod tests {
         });
         results.begin(QueryId(2), "a".into(), true);
         results.accept(&SearchBatch {
+            outcome: rotor_runtime::SearchOutcome::Complete,
             id: QueryId(2),
             query: "a".into(),
             items: (40..150).map(|id| item(&id.to_string())).collect(),
@@ -176,6 +193,7 @@ mod tests {
         assert!(results.replacing);
         assert_eq!(results.highlights.name_ranges("abc"), vec![0..1]);
         assert!(!results.accept(&SearchBatch {
+            outcome: rotor_runtime::SearchOutcome::Complete,
             id: QueryId(2),
             query: "a".into(),
             items: vec![item("late-page")],
@@ -183,6 +201,7 @@ mod tests {
         }));
         assert_eq!(results.highlights.name_ranges("abc"), vec![0..1]);
         results.accept(&SearchBatch {
+            outcome: rotor_runtime::SearchOutcome::Complete,
             id: QueryId(3),
             query: "b".into(),
             items: vec![],
@@ -190,6 +209,8 @@ mod tests {
         });
         assert_eq!(results.highlights.name_ranges("abc"), vec![1..2]);
         assert!(results.exhausted);
+        assert!(results.can_fallback("b"));
+        assert!(!results.can_fallback("changed before input notification"));
         assert!(!results.replacing);
         assert!(results.items.is_empty());
     }

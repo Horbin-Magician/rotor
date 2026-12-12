@@ -134,7 +134,7 @@ async fn load_store(directory: PathBuf) -> Result<PinStore, String> {
 
 pub(crate) struct PinService {
     pub sender: Sender<PinCommand>,
-    pub worker: Option<JoinHandle<()>>,
+    pub worker: Mutex<Option<JoinHandle<()>>>,
     pub final_updates: Arc<Mutex<Vec<(u32, ShotterConfig)>>>,
 }
 
@@ -145,7 +145,7 @@ impl PinService {
         let worker = runtime.spawn(run(directory, receiver, events, final_updates.clone()));
         Self {
             sender,
-            worker: Some(worker),
+            worker: Mutex::new(Some(worker)),
             final_updates,
         }
     }

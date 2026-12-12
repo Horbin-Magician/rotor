@@ -37,7 +37,7 @@ pub(crate) fn channel() -> (Sender, Receiver) {
 fn cancels(message: &SearcherMessage, searching: bool) -> bool {
     matches!(
         message,
-        SearcherMessage::Shutdown | SearcherMessage::Release | SearcherMessage::Init
+        SearcherMessage::Shutdown | SearcherMessage::Release | SearcherMessage::Init(_)
     ) || searching
 }
 

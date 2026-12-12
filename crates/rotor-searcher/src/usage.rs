@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -39,7 +39,14 @@ struct State {
 pub struct UsageStore {
     path: PathBuf,
     state: Mutex<State>,
+    published: Mutex<Option<CachedUsage>>,
     epoch: AtomicU64,
+}
+
+struct CachedUsage {
+    from: u64,
+    until: u64,
+    snapshot: Arc<UsageSnapshot>,
 }
 
 #[derive(Default)]
@@ -94,6 +101,7 @@ impl UsageStore {
         Self {
             path: profile.join("search-usage.json"),
             state: Mutex::new(State::default()),
+            published: Mutex::default(),
             epoch: AtomicU64::new(0),
         }
     }
@@ -144,6 +152,7 @@ impl UsageStore {
             next.records.remove(&oldest);
         }
         self.save(&next)?;
+        self.publish(&next, now());
         state.document = Some(next);
         Ok(())
     }
@@ -154,31 +163,61 @@ impl UsageStore {
         let mut next = state.document.clone().unwrap();
         next.records.clear();
         self.save(&next)?;
+        self.publish(&next, now());
         state.document = Some(next);
         self.epoch.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
-    pub(crate) fn snapshot(&self) -> UsageSnapshot {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(error) = self.load(&mut state) {
-            log::warn!("Cannot load search usage: {error}");
-            return UsageSnapshot::default();
-        }
-        let time = now();
-        let bonuses: HashMap<_, _> = state
-            .document
-            .as_ref()
-            .unwrap()
+    fn publish(&self, doc: &Document, time: u64) -> Arc<UsageSnapshot> {
+        let mut until = u64::MAX;
+        let bonuses: HashMap<_, _> = doc
             .records
             .iter()
             .filter_map(|(path, record)| {
                 let score = bonus(record, time);
-                (score > 0).then(|| (path.clone(), score))
+                if score == 0 {
+                    return None;
+                }
+                // Bonus only changes at these age thresholds. A calendar-day cache
+                // would keep entries past their actual expiry time.
+                if let Some(change) = [1, 7, 30, 90]
+                    .into_iter()
+                    .map(|day| record.last_opened.saturating_add(day * DAY))
+                    .find(|at| *at > time)
+                {
+                    until = until.min(change);
+                }
+                Some((path.clone(), score))
             })
             .collect();
         let names = bonuses.keys().map(|path| name(path).to_owned()).collect();
-        UsageSnapshot { bonuses, names }
+        let snapshot = Arc::new(UsageSnapshot { bonuses, names });
+        *self.published.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedUsage {
+            from: time,
+            until,
+            snapshot: snapshot.clone(),
+        });
+        snapshot
+    }
+
+    pub(crate) fn snapshot(&self) -> Arc<UsageSnapshot> {
+        let time = now();
+        if let Some(cache) = self
+            .published
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|c| c.from <= time && time < c.until)
+        {
+            return cache.snapshot.clone();
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(error) = self.load(&mut state) {
+            log::warn!("Cannot load search usage: {error}");
+            return Arc::default();
+        }
+        self.publish(state.document.as_ref().unwrap(), now())
     }
 }
 
@@ -212,6 +251,18 @@ mod tests {
         assert_eq!(bonus(&r, 130 * DAY), 12);
         assert_eq!(bonus(&r, 190 * DAY), 0);
         assert!(25 + bonus(&r, 100 * DAY) < 128);
+    }
+
+    #[test]
+    fn queries_reuse_committed_snapshots_and_clear_invalidates_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(dir.path().into());
+        store.record_open("report.txt", 0).unwrap();
+        let first = store.snapshot();
+        assert!(Arc::ptr_eq(&first, &store.snapshot()));
+        store.clear().unwrap();
+        assert!(store.snapshot().is_empty());
+        assert_eq!(first.bonus("report.txt"), 24);
     }
 
     #[test]

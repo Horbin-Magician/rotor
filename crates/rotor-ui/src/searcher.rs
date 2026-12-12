@@ -35,6 +35,7 @@ pub struct SearchView {
     ai_mode: bool,
     conversation: Vec<rotor_runtime::ChatMessage>,
     chat_request: Option<OperationId>,
+    chat_buffer: String,
     chat_error: String,
     chat_draft: Option<String>,
     pending_enter: bool,
@@ -67,7 +68,7 @@ impl SearchView {
             cx.bind_keys([KeyBinding::new("tab", ToggleAi, Some("RotorSearch"))]);
             cx.set_global(SearchKeybindings);
         }
-        let settings = services.settings();
+        let settings = services.settings_snapshot();
         window.set_window_title(search_title(&settings));
         let chinese = is_chinese(&settings);
         services.update_search();
@@ -115,6 +116,7 @@ impl SearchView {
             ai_mode: false,
             conversation: Vec::new(),
             chat_request: None,
+            chat_buffer: String::new(),
             chat_error: String::new(),
             chat_draft: None,
             pending_enter: false,
@@ -244,6 +246,16 @@ impl SearchView {
                     && *id == batch.id
                 {
                     log::debug!(target: "rotor_search_latency", "search_latency id={} stage=results_received elapsed_us={}", id.0, started.elapsed().as_micros());
+                }
+                use rotor_runtime::SearchOutcome;
+                if batch.items.is_empty() && batch.outcome != SearchOutcome::Complete {
+                    self.message = match (batch.outcome, self.chinese) {
+                        (SearchOutcome::Cancelled, true) => "索引已变化，请重新搜索",
+                        (SearchOutcome::Cancelled, false) => "Index changed. Search again.",
+                        (_, true) => "索引不可用或不完整，请稍后重试",
+                        (_, false) => "Index unavailable or incomplete. Try again later.",
+                    }
+                    .into();
                 }
                 if !batch.append {
                     self.hovered = None;
@@ -864,6 +876,7 @@ mod tests {
                 view.update(cx, |view, cx| {
                     view.handle_event(
                         &RuntimeEvent::Search(SearchBatch {
+                            outcome: rotor_runtime::SearchOutcome::Complete,
                             id: QueryId(id),
                             query: "fixture".into(),
                             items: vec![],

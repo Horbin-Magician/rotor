@@ -18,12 +18,15 @@ pub use rotor_screenshot::recorder::{ExportFormat, ExportProgress, GifPreset, DE
 pub use rotor_screenshot::session::NativeSession;
 pub use rotor_screenshot::{pin_store::StoredPin, shotter_record::ShotterConfig};
 pub use rotor_searcher::file_data::SearchIndexStatus;
-pub use rotor_searcher::{file_data::SearchResultItem, SearchBatch, SearchIconBatch};
+pub use rotor_searcher::{
+    file_data::SearchResultItem, SearchBatch, SearchIconBatch, SearchOutcome,
+};
 pub use rotor_searcher::{IndexState, QueryId, SearchHighlights};
 pub use rotor_translator::engine::{TranslateResult, TranslateStreamEvent};
 pub use services::{
     CaptureBundle, CapturedMonitor, ChatMessage, LongCaptureControl, LongCaptureEvent,
     LongCaptureStatus, OperationId, Overview, RuntimeEvent, ScreenRecordControl, ScreenRecordEvent,
     ScreenRecordLimit, ScreenRecordStatus, ServiceOptions, Services, SettingsCoordination,
+    ShutdownReport,
 };
 pub use updates::{UpdateError, UpdatePhase, UpdateSnapshot};

@@ -20,7 +20,7 @@ pub(crate) use shell::{
 
 use futures::future::{Either, select};
 use gpui_kit::*;
-use rotor_common::{AppConfig, ConfigService, ResourceLocator, file_path};
+use rotor_common::{ConfigService, ResourceLocator, file_path};
 use rotor_platform::single_instance::{Instance, InstanceGuard};
 use rotor_runtime::{ServiceOptions, Services};
 use shell::apply_theme;
@@ -98,7 +98,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             None
         }
     };
-    let _validated_config = ConfigService::load_from(&directory)?;
+    let config = ConfigService::load_from(&directory)?;
     logging::startup_mark("profile_initialized");
     let resources = match args.value("--resource-dir")? {
         Some(path) => ResourceLocator::from_root(std::path::Path::new(&path)),
@@ -121,8 +121,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     let _instance = instance;
+    rotor_common::persistence::cleanup_profile_temporaries(&directory);
     let (services, events) = Services::new(
-        AppConfig::shared_global(),
+        Arc::new(std::sync::Mutex::new(config)),
         resources,
         ServiceOptions {
             index_files: !args.has("--no-index"),
@@ -131,7 +132,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     .map_err(std::io::Error::other)?;
     let services = Arc::new(services);
     services.configure_startup_flags(args.runtime_flags());
-    let config = services.settings();
+    let config = services.settings_snapshot();
     let app_services = services.clone();
     let enable_hotkeys = !args.has("--no-hotkeys");
     let development_shortcuts =
@@ -283,7 +284,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             });
         }
     });
-    services.shutdown();
+    log::info!("Shutdown: {:?}", services.finish_shutdown());
     log::logger().flush();
     if failed.get() {
         return Err("native application startup failed".into());

@@ -21,8 +21,18 @@ pub struct SearchRequest {
     pub append: bool,
 }
 
+/// Only a complete empty result may trigger the launcher's AI fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchOutcome {
+    Complete,
+    Partial,
+    Unavailable,
+    Cancelled,
+}
+
 #[derive(Clone)]
 pub struct SearchBatch {
+    pub outcome: SearchOutcome,
     pub id: QueryId,
     pub query: String,
     pub items: Vec<SearchResultItem>,

@@ -459,3 +459,61 @@ fn locked_config_rolls_back_an_automatic_batch_and_allows_retry_after_unlock() {
         }));
     }
 }
+
+#[test]
+fn failed_apply_keeps_persisted_receipt_and_requests_reconciliation() {
+    let (_directory, _config, services, events) = setup();
+    services.coordinate_shortcuts();
+    let id = services
+        .save_settings(vec![("shortcut_search".into(), "Ctrl+Shift+X".into())])
+        .unwrap();
+    let RuntimeEvent::SettingsCoordination(SettingsCoordination::Prepare { reply, .. }) =
+        events.recv_blocking().unwrap()
+    else {
+        panic!()
+    };
+    reply.send(Ok(())).unwrap();
+    let RuntimeEvent::SettingsCoordination(SettingsCoordination::Finish {
+        reply,
+        committed: true,
+        ..
+    }) = events.recv_blocking().unwrap()
+    else {
+        panic!()
+    };
+    reply.send(Err("not registered".into())).unwrap();
+    let RuntimeEvent::SettingsSaved {
+        id: receipt,
+        result: Ok(saved),
+    } = events.recv_blocking().unwrap()
+    else {
+        panic!()
+    };
+    let RuntimeEvent::ShortcutSyncNeeded {
+        id: retry, config, ..
+    } = events.recv_blocking().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((receipt, retry), (id, id));
+    assert!(Arc::ptr_eq(&config, &saved));
+    assert!(Arc::ptr_eq(&saved, &services.settings_snapshot()));
+}
+
+#[test]
+fn shutdown_drains_writes_behind_an_unanswered_shortcut() {
+    let (dir, _config, services, events) = setup();
+    services.coordinate_shortcuts();
+    services
+        .save_settings(vec![("shortcut_search".into(), "Ctrl+Shift+X".into())])
+        .unwrap();
+    let pending = events.recv_blocking().unwrap();
+    assert!(matches!(pending, RuntimeEvent::SettingsCoordination(_)));
+    services.save_settings(patch("later")).unwrap();
+    let report = services.finish_shutdown();
+    assert!(report.settings_drained && report.pins_drained);
+    assert_eq!(services.finish_shutdown(), report);
+    let saved = ConfigService::load_from(dir.path()).unwrap().get_all();
+    assert_eq!(saved["shortcut_search"], "Ctrl+Shift+X");
+    assert_eq!(saved["fixture_value"], "later");
+}

@@ -7,7 +7,9 @@ mod mailbox;
 mod request;
 pub mod usage;
 pub use file_data::FileState as IndexState;
-pub use request::{QueryId, SearchBatch, SearchIconBatch, SearchRequest, SearchUnavailable};
+pub use request::{
+    QueryId, SearchBatch, SearchIconBatch, SearchOutcome, SearchRequest, SearchUnavailable,
+};
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -19,6 +21,7 @@ use file_data::{FileData, FileState, SearchIndexStatus, SearcherMessage, SharedF
 static NEXT_QUERY: AtomicU64 = AtomicU64::new(1);
 
 pub struct Searcher {
+    worker: Mutex<Option<std::thread::JoinHandle<bool>>>,
     searcher_msg_sender: mailbox::Sender,
     search_index_state: SharedFileState,
     stopped: AtomicBool,
@@ -48,6 +51,8 @@ impl SearchIndexStatusReader {
 
 impl Searcher {
     pub fn new<F>(
+        profile: std::path::PathBuf,
+        exclusions: &str,
         usage: Arc<usage::UsageStore>,
         find_result_callback: F,
         icon_result_callback: impl Fn(SearchIconBatch) + Send + 'static,
@@ -59,7 +64,8 @@ impl Searcher {
         let (searcher_msg_sender, searcher_msg_receiver) = mailbox::channel();
         let search_index_state = Arc::new(Mutex::new(FileState::Unbuild));
 
-        let mut _file_data = FileData::new(
+        let mut _file_data = FileData::configured(
+            file_data::IndexOptions::new(profile, exclusions),
             find_result_callback,
             state_change_callback,
             search_index_state.clone(),
@@ -67,10 +73,11 @@ impl Searcher {
         _file_data.usage = Some(usage);
         _file_data.icons = Some(icons::IconWorker::new(icon_result_callback));
         let snapshot = _file_data.snapshot.clone();
-        FileData::event_loop(searcher_msg_receiver, _file_data);
+        let worker = FileData::event_loop(searcher_msg_receiver, _file_data);
         let _ = searcher_msg_sender.send(SearcherMessage::Startup);
 
         Searcher {
+            worker: Mutex::new(Some(worker)),
             searcher_msg_sender,
             search_index_state,
             stopped: AtomicBool::new(false),
@@ -102,16 +109,38 @@ impl Searcher {
     }
 
     pub fn shutdown(&self) {
-        self.stopped.store(true, Ordering::Release);
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let _ = self.searcher_msg_sender.send(SearcherMessage::Shutdown);
+    }
+
+    /// Must be called after closing the consumer queue: the worker may be
+    /// waiting for its last result to be received.
+    pub fn wait_for_shutdown(&self, timeout: std::time::Duration) -> bool {
+        self.shutdown();
+        let mut slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(worker) = slot.as_ref() else {
+            return true;
+        };
+        let start = std::time::Instant::now();
+        while !worker.is_finished() {
+            if start.elapsed() >= timeout {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        slot.take().unwrap().join().unwrap_or(false)
     }
 
     pub fn release(&self) {
         let _ = self.searcher_msg_sender.send(SearcherMessage::Release);
     }
 
-    pub fn rebuild_index(&self) {
-        let _ = self.searcher_msg_sender.send(SearcherMessage::Init);
+    pub fn rebuild_index(&self, exclusions: String) {
+        let _ = self
+            .searcher_msg_sender
+            .send(SearcherMessage::Init(exclusions));
     }
 
     pub fn index_status_reader(&self) -> SearchIndexStatusReader {
@@ -136,6 +165,7 @@ mod tests {
         let (sender, receiver) = mailbox::channel();
         (
             Searcher {
+                worker: Mutex::new(None),
                 searcher_msg_sender: sender,
                 search_index_state: Arc::new(Mutex::new(FileState::Ready)),
                 stopped: AtomicBool::new(false),

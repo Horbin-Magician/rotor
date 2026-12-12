@@ -43,7 +43,7 @@ pub(crate) struct WindowSlot {
 
 pub(crate) struct ShellState {
     pub(crate) windows: HashMap<WindowRole, WindowSlot>,
-    pub(crate) config: Config,
+    pub(crate) config: Arc<Config>,
     pub(crate) services: Arc<Services>,
     pub(crate) commands: CommandBus,
     pub(crate) system: SystemServices,
@@ -195,7 +195,8 @@ pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
                 Theme::sync_system_appearance(Some(window), cx);
             }
         });
-        let view = cx.new(|cx| rotor_ui::SettingsView::new(config, services, window, cx));
+        let view =
+            cx.new(|cx| rotor_ui::SettingsView::new(config.as_ref().clone(), services, window, cx));
         let handle = window.window_handle();
         cx.subscribe(&view, move |_, _: &rotor_ui::SettingsWindowDrag, cx| {
             let _ = handle.update(cx, |_, window, _| {

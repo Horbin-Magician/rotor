@@ -19,17 +19,7 @@ pub(super) fn check_cancel(cancel: Option<&AtomicBool>) -> io::Result<()> {
     }
 }
 
-pub(super) fn index_path(drive: &str, excluded: &ExcludedDirs) -> PathBuf {
-    #[cfg(not(test))]
-    let root = rotor_common::file_path::get_userdata_path().unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("rotor-index-{}", std::process::id()))
-    });
-    #[cfg(test)]
-    let root = std::env::temp_dir().join(format!("rotor-search-tests-{}", std::process::id()));
-    path_in(&root, drive, excluded)
-}
-
-fn path_in(root: &Path, drive: &str, excluded: &ExcludedDirs) -> PathBuf {
+pub(super) fn path_in(root: &Path, drive: &str, excluded: &ExcludedDirs) -> PathBuf {
     let mut hash = Sha256::new();
     hash.update(drive.as_bytes());
     hash.update([0]);

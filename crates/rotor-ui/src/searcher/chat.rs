@@ -30,7 +30,7 @@ impl SearchView {
         window.set_window_title(if self.ai_mode {
             "Rotor · AI"
         } else {
-            search_title(&self.services.settings())
+            search_title(&self.services.settings_snapshot())
         });
         self.input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
@@ -56,7 +56,7 @@ impl SearchView {
                 return;
             }
             // Only a completed, empty search may automatically send user text.
-            if !self.results.exhausted || !self.message.is_empty() {
+            if !self.results.can_fallback(&value) || !self.message.is_empty() {
                 return;
             }
             self.toggle_ai(window, cx);
@@ -64,20 +64,21 @@ impl SearchView {
         if self.chat_request.is_some() {
             return;
         }
-        let mut messages = self.conversation.clone();
-        messages.push(ChatMessage {
+        let question = ChatMessage {
             assistant: false,
-            content: value,
-        });
-        match self.services.chat(messages.clone()) {
+            content: value.into(),
+        };
+        let mut messages = self.conversation.clone();
+        messages.push(question.clone());
+        match self.services.chat(messages) {
             Ok(id) => {
                 self.chat_request = Some(id);
                 self.chat_error.clear();
                 self.chat_draft = None;
-                self.conversation = messages;
+                self.conversation.push(question);
                 self.conversation.push(ChatMessage {
                     assistant: true,
-                    content: String::new(),
+                    content: "".into(),
                 });
                 self.input
                     .update(cx, |input, cx| input.set_value("", window, cx));
@@ -92,13 +93,14 @@ impl SearchView {
     fn stop_chat(&mut self) {
         if let Some(id) = self.chat_request.take() {
             self.services.cancel_chat(Some(id));
-            if self
-                .conversation
-                .last()
-                .is_some_and(|message| message.content.is_empty())
-            {
+            if self.chat_buffer.is_empty() {
                 self.conversation.pop();
-                self.chat_draft = self.conversation.pop().map(|message| message.content);
+                self.chat_draft = self
+                    .conversation
+                    .pop()
+                    .map(|message| message.content.to_string());
+            } else if let Some(answer) = self.conversation.last_mut() {
+                answer.content = std::mem::take(&mut self.chat_buffer).into();
             }
         }
     }
@@ -114,22 +116,24 @@ impl SearchView {
                 id,
                 event: TranslateStreamEvent::Delta { content },
             } if self.chat_request == Some(*id) => {
-                if let Some(message) = self.conversation.last_mut() {
-                    message.content.push_str(content);
-                }
+                self.chat_buffer.push_str(content);
             }
             RuntimeEvent::ChatFinished { id, result } if self.chat_request == Some(*id) => {
                 self.chat_request = None;
+                self.chat_buffer = String::new();
                 match result {
                     Ok(text) => {
                         if let Some(message) = self.conversation.last_mut() {
-                            message.content = text.clone();
+                            message.content = text.as_str().into();
                         }
                     }
                     Err(error) => {
                         self.chat_error = error.clone();
                         self.conversation.pop();
-                        self.chat_draft = self.conversation.pop().map(|message| message.content);
+                        self.chat_draft = self
+                            .conversation
+                            .pop()
+                            .map(|message| message.content.to_string());
                     }
                 }
             }
@@ -152,16 +156,19 @@ impl SearchView {
             .iter()
             .enumerate()
             .map(|(index, message)| {
-                let text = if message.content.is_empty() {
-                    if chinese {
-                        "正在思考…"
+                let text: SharedString =
+                    if message.content.is_empty() && !self.chat_buffer.is_empty() {
+                        self.chat_buffer.clone().into()
+                    } else if message.content.is_empty() {
+                        if chinese {
+                            "正在思考…"
+                        } else {
+                            "Thinking…"
+                        }
+                        .into()
                     } else {
-                        "Thinking…"
-                    }
-                    .to_owned()
-                } else {
-                    message.content.clone()
-                };
+                        message.content.clone().into()
+                    };
                 div()
                     .w_full()
                     .flex()
@@ -303,7 +310,7 @@ mod tests {
         cx.update(|_, cx| {
             view.update(cx, |view, _| {
                 assert!(view.chat_request.is_some());
-                assert_eq!(view.conversation[0].content, "Hello AI");
+                assert_eq!(view.conversation[0].content.as_ref(), "Hello AI");
                 view.stop_chat();
                 view.conversation.clear();
                 view.chat_draft = None;
@@ -317,6 +324,30 @@ mod tests {
                 view.input.update(cx, |input, cx| {
                     input.set_value("Explain ownership", window, cx)
                 });
+                for outcome in [
+                    rotor_runtime::SearchOutcome::Unavailable,
+                    rotor_runtime::SearchOutcome::Cancelled,
+                    rotor_runtime::SearchOutcome::Partial,
+                ] {
+                    view.results
+                        .begin(QueryId(10), "Explain ownership".into(), false);
+                    view.message.clear();
+                    view.submit(window, cx);
+                    view.handle_event(
+                        &RuntimeEvent::Search(SearchBatch {
+                            outcome,
+                            id: QueryId(10),
+                            query: "Explain ownership".into(),
+                            items: vec![],
+                            append: false,
+                        }),
+                        window,
+                        cx,
+                    );
+                    view.submit(window, cx);
+                    assert!(!view.results.loading && !view.pending_enter && !view.ai_mode);
+                    assert!(view.chat_request.is_none());
+                }
                 view.results
                     .begin(QueryId(12), "Explain ownership".into(), false);
                 view.message.clear();
@@ -325,6 +356,7 @@ mod tests {
                 assert!(!view.ai_mode);
                 view.handle_event(
                     &RuntimeEvent::Search(SearchBatch {
+                        outcome: rotor_runtime::SearchOutcome::Complete,
                         id: QueryId(11),
                         query: "Explain ownership".into(),
                         items: vec![],
@@ -336,6 +368,7 @@ mod tests {
                 assert!(!view.ai_mode);
                 view.handle_event(
                     &RuntimeEvent::Search(SearchBatch {
+                        outcome: rotor_runtime::SearchOutcome::Complete,
                         id: QueryId(12),
                         query: "Explain ownership".into(),
                         items: vec![],
@@ -346,7 +379,7 @@ mod tests {
                 );
                 assert!(view.ai_mode);
                 let id = view.chat_request.unwrap();
-                assert_eq!(view.conversation[0].content, "Explain ownership");
+                assert_eq!(view.conversation[0].content.as_ref(), "Explain ownership");
                 assert!(!view.handle_chat_event(
                     &RuntimeEvent::Chat {
                         id: OperationId(id.0 + 100),
@@ -368,7 +401,7 @@ mod tests {
                 );
                 view.stop_chat();
                 assert_eq!(
-                    view.conversation[1].content,
+                    view.conversation[1].content.as_ref(),
                     "**Ownership** manages memory."
                 );
                 assert!(!view.handle_chat_event(

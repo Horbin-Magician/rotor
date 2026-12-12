@@ -516,15 +516,26 @@ fn progress_relay_never_blocks_callbacks_and_stops_with_its_request() {
         });
     }
     runtime.block_on(async {
-        for index in 0..EVENT_CAPACITY * 4 {
+        let expected: String = (0..EVENT_CAPACITY * 4).map(|i| i.to_string()).collect();
+        let mut received = String::new();
+        let mut batches = 0;
+        while received.len() < expected.len() {
             let event = tokio::time::timeout(Duration::from_secs(5), receiver.recv())
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(
-                matches!(event, RuntimeEvent::Chat { id: OperationId(1), event: TranslateStreamEvent::Delta { content } } if content == index.to_string())
-            );
+            let RuntimeEvent::Chat {
+                id: OperationId(1),
+                event: TranslateStreamEvent::Delta { content },
+            } = event
+            else {
+                panic!("unexpected stream event")
+            };
+            received.push_str(&content);
+            batches += 1;
         }
+        assert_eq!(received, expected);
+        assert!(batches < EVENT_CAPACITY * 4);
     });
     // Stale events are rejected before they reach the queue.
     accepted.store(false, Ordering::Release);

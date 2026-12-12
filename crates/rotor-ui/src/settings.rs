@@ -490,7 +490,7 @@ impl SettingsView {
                 }
                 match result {
                     Ok(config) => {
-                        self.config = config;
+                        self.config = config.as_ref().clone();
                         self.apply_saved_fields(receipt.saved, window, cx);
                         if own {
                             if self.pending_keys.iter().any(|key| key == "quick_actions") {

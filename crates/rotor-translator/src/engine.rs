@@ -151,7 +151,7 @@ where
 #[derive(Clone, Debug)]
 pub struct ChatMessage {
     pub assistant: bool,
-    pub content: String,
+    pub content: std::sync::Arc<str>,
 }
 
 pub async fn chat_with_config<F>(
@@ -182,11 +182,36 @@ fn chat_request(
     for message in messages {
         turns.push(serde_json::json!({
             "role": if message.assistant { "assistant" } else { "user" },
-            "content": message.content
+            "content": message.content.as_ref()
         }));
     }
     body["messages"] = turns.into();
     Ok((url, body))
+}
+
+/// Credentials belong to requests. Keep connection pools separate because
+/// streaming clients have stricter redirect and read timeout policies.
+fn shared_client(stream: bool) -> Result<reqwest::Client, reqwest::Error> {
+    use std::sync::OnceLock;
+    static STREAM: OnceLock<reqwest::Client> = OnceLock::new();
+    static STANDARD: OnceLock<reqwest::Client> = OnceLock::new();
+    let slot = if stream { &STREAM } else { &STANDARD };
+    if let Some(client) = slot.get() {
+        return Ok(client.clone());
+    }
+    let client = if stream {
+        reqwest::Client::builder()
+            .connect_timeout(LLM_CONNECT_TIMEOUT)
+            .read_timeout(LLM_READ_TIMEOUT)
+            .timeout(LLM_REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?
+    } else {
+        reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .build()?
+    };
+    Ok(slot.get_or_init(|| client).clone())
 }
 
 async fn stream_ai<F>(
@@ -198,12 +223,7 @@ async fn stream_ai<F>(
 where
     F: Fn(TranslateStreamEvent) + Send + Sync,
 {
-    let client = reqwest::Client::builder()
-        .connect_timeout(LLM_CONNECT_TIMEOUT)
-        .read_timeout(LLM_READ_TIMEOUT)
-        .timeout(LLM_REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = shared_client(true)?;
     let mut request = client.post(url).json(&request_body);
     let anthropic = ai.protocol == Some(AiProtocol::Anthropic);
     if anthropic {
@@ -364,9 +384,7 @@ async fn translate_google(
     text: &str,
     to: &str,
 ) -> Result<TranslateResult, Box<dyn Error + Send + Sync>> {
-    let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()?;
+    let client = shared_client(false)?;
 
     let response = client
         .get(GOOGLE_TRANSLATE_URL)
@@ -432,9 +450,7 @@ async fn translate_custom(
             &urlencoding_encode(engine_config.custom_key.trim()),
         );
 
-    let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .build()?;
+    let client = shared_client(false)?;
 
     let response = client.get(&url).send().await?;
 

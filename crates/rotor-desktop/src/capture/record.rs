@@ -126,7 +126,7 @@ pub(super) fn begin(
             rect.height as f32 / scale,
         ),
     );
-    let settings = cx.global::<ShellState>().config.clone();
+    let settings = cx.global::<ShellState>().config.as_ref().clone();
     let bounds = Bounds::new(
         display.bounds().origin + point(px(origin.0), px(origin.1)),
         size(

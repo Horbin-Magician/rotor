@@ -1,6 +1,6 @@
 mod paging;
 mod volume;
-use crate::{latest, mailbox, QueryId, SearchBatch, SearchRequest};
+use crate::{latest, mailbox, QueryId, SearchBatch, SearchOutcome, SearchRequest};
 use paging::MergePages;
 use volume::{SearchCursor, SearchPage};
 
@@ -25,7 +25,7 @@ pub use volume::{SearchResultItem, VolumeIndexStatus};
 
 pub enum SearcherMessage {
     Startup,
-    Init,
+    Init(String),
     Update,
     Find(SearchRequest),
     Release,
@@ -107,6 +107,27 @@ fn refresh_state(results: impl IntoIterator<Item = std::io::Result<()>>) -> File
     }
 }
 
+pub(crate) struct IndexOptions {
+    pub profile: std::path::PathBuf,
+    excluded: excluded_dirs::ExcludedDirs,
+}
+
+impl IndexOptions {
+    pub(crate) fn new(profile: std::path::PathBuf, excluded: &str) -> Self {
+        Self {
+            profile,
+            excluded: excluded_dirs::ExcludedDirs::from_settings(excluded),
+        }
+    }
+    #[cfg(test)]
+    fn fixture() -> Self {
+        Self::new(
+            std::env::temp_dir().join(format!("rotor-search-tests-{}", std::process::id())),
+            "",
+        )
+    }
+}
+
 struct VolumePack {
     drive: String,
     available: bool,
@@ -115,9 +136,13 @@ struct VolumePack {
 }
 
 impl VolumePack {
+    #[cfg(all(test, target_os = "macos"))]
     fn new(drive: String) -> Self {
+        Self::configured(drive, &IndexOptions::fixture())
+    }
+    fn configured(drive: String, options: &IndexOptions) -> Self {
         let (find_sender, find_receiver) = latest::channel::<VolumeFindTask>();
-        let volume = Arc::new(Mutex::new(Volume::new(drive.clone())));
+        let volume = Arc::new(Mutex::new(Volume::configured(drive.clone(), options)));
         let worker_volume = volume.clone();
         thread::spawn(move || {
             while let Ok(task) = find_receiver.recv() {
@@ -222,6 +247,7 @@ impl SearchTask {
 }
 
 pub struct FileData {
+    options: IndexOptions,
     pub(crate) usage: Option<Arc<crate::usage::UsageStore>>,
     usage_snapshot: Arc<crate::usage::UsageSnapshot>,
     pub(crate) icons: Option<crate::icons::IconWorker>,
@@ -241,7 +267,16 @@ pub struct FileData {
 }
 
 impl FileData {
-    pub(crate) fn new<F>(
+    #[cfg(test)]
+    fn new<F: Fn(SearchBatch) + Send + 'static>(
+        callback: F,
+        state_callback: Option<Box<dyn Fn(FileState) + Send>>,
+        state: SharedFileState,
+    ) -> FileData {
+        Self::configured(IndexOptions::fixture(), callback, state_callback, state)
+    }
+    pub(crate) fn configured<F>(
+        options: IndexOptions,
         find_result_callback: F,
         state_change_callback: Option<Box<dyn Fn(FileState) + Send>>,
         state: SharedFileState,
@@ -250,6 +285,7 @@ impl FileData {
         F: Fn(SearchBatch) + Send + 'static,
     {
         FileData {
+            options,
             usage: None,
             usage_snapshot: Arc::default(),
             icons: None,
@@ -270,7 +306,7 @@ impl FileData {
     pub(crate) fn event_loop(
         msg_reciever: mailbox::Receiver,
         mut file_data: FileData,
-    ) -> thread::JoinHandle<()> {
+    ) -> thread::JoinHandle<bool> {
         std::thread::spawn(move || {
             let mut wait_deals: VecDeque<SearcherMessage> = VecDeque::new();
             loop {
@@ -306,7 +342,9 @@ impl FileData {
                         file_data.set_state(FileState::Building);
                         file_data.init_volumes(false);
                     }
-                    Ok(SearcherMessage::Init) => {
+                    Ok(SearcherMessage::Init(exclusions)) => {
+                        file_data.options.excluded =
+                            excluded_dirs::ExcludedDirs::from_settings(&exclusions);
                         file_data.set_state(FileState::Building);
                         file_data.init_volumes(true);
                     }
@@ -332,7 +370,13 @@ impl FileData {
                         _ => {
                             // The accepted request must finish even when every
                             // volume failed; otherwise the view stays loading.
-                            file_data.find_result(filename.id, filename.query, Vec::new(), false);
+                            file_data.find_result(
+                                filename.id,
+                                filename.query,
+                                Vec::new(),
+                                false,
+                                SearchOutcome::Unavailable,
+                            );
                         }
                     },
                     Ok(SearcherMessage::Release) => {
@@ -346,10 +390,8 @@ impl FileData {
                         }
                     }
                     Ok(SearcherMessage::Shutdown) | Err(_) => {
-                        if file_data.loaded {
-                            file_data.release_index_within(Some(SHUTDOWN_CHECKPOINT_TIMEOUT));
-                        }
-                        break;
+                        return !file_data.loaded
+                            || file_data.release_index_within(Some(SHUTDOWN_CHECKPOINT_TIMEOUT));
                     }
                 }
                 msg_reciever.deactivate();
@@ -381,7 +423,13 @@ impl FileData {
     fn discard_deferred(&mut self, wait_deals: &mut VecDeque<SearcherMessage>) {
         for message in wait_deals.drain(..) {
             if let SearcherMessage::Find(request) = message {
-                self.find_result(request.id, request.query, Vec::new(), false);
+                self.find_result(
+                    request.id,
+                    request.query,
+                    Vec::new(),
+                    false,
+                    SearchOutcome::Cancelled,
+                );
             }
         }
     }
@@ -444,12 +492,14 @@ impl FileData {
         filename: String,
         update_result: Vec<SearchResultItem>,
         if_increase: bool,
+        outcome: SearchOutcome,
     ) {
         let paths = update_result
             .iter()
             .map(|item| item.file_path.clone())
             .collect();
         (self.find_result_callback)(SearchBatch {
+            outcome,
             id,
             query: filename,
             items: update_result,
@@ -474,12 +524,11 @@ impl FileData {
             if let Some(icons) = &mut self.icons {
                 icons.reset();
             }
-            self.usage_snapshot = Arc::new(
-                self.usage
-                    .as_ref()
-                    .map(|usage| usage.snapshot())
-                    .unwrap_or_default(),
-            );
+            self.usage_snapshot = self
+                .usage
+                .as_ref()
+                .map(|usage| usage.snapshot())
+                .unwrap_or_default();
             self.finding_name = request.query.clone();
             self.pages = MergePages::new(self.volume_packs.len());
         }
@@ -523,7 +572,15 @@ impl FileData {
             };
             result.push(item);
         }
-        self.find_result(request.id, request.query, result, append);
+        if cancel.load(Ordering::Acquire) {
+            return self.interrupted_search(request, msg_reciever);
+        }
+        let outcome = if self.pages.incomplete || self.state() == FileState::Partial {
+            SearchOutcome::Partial
+        } else {
+            SearchOutcome::Complete
+        };
+        self.find_result(request.id, request.query, result, append, outcome);
         Vec::new()
     }
 
@@ -538,6 +595,16 @@ impl FileData {
         self.reset_search_results();
         match msg_reciever.try_recv() {
             Ok(next @ SearcherMessage::Update) => vec![next, SearcherMessage::Find(request)],
+            Ok(next @ (SearcherMessage::Init(_) | SearcherMessage::Release)) => {
+                self.find_result(
+                    request.id,
+                    request.query,
+                    Vec::new(),
+                    false,
+                    SearchOutcome::Cancelled,
+                );
+                vec![next]
+            }
             Ok(next) => vec![next],
             Err(_) => Vec::new(),
         }
@@ -552,7 +619,7 @@ impl FileData {
             .vols
             .iter()
             .map(|c| {
-                let pack = VolumePack::new(c.clone());
+                let pack = VolumePack::configured(c.clone(), &self.options);
                 let volume = pack.volume.clone();
                 self.volume_packs.push(pack);
                 let cancel = self.work_cancel.clone();
@@ -610,7 +677,8 @@ impl FileData {
             .retain(|pack| self.vols.contains(&pack.drive));
         for drive in &self.vols {
             if !self.volume_packs.iter().any(|pack| pack.drive == *drive) {
-                self.volume_packs.push(VolumePack::new(drive.clone()));
+                self.volume_packs
+                    .push(VolumePack::configured(drive.clone(), &self.options));
             }
         }
     }
@@ -994,6 +1062,52 @@ mod tests {
     }
 
     #[test]
+    fn empty_partial_index_does_not_report_a_complete_search() {
+        let (tx, rx) = mpsc::channel();
+        let mut data = FileData::new(
+            move |batch| tx.send(batch).unwrap(),
+            None,
+            Arc::new(Mutex::new(FileState::Partial)),
+        );
+        let (_sender, receiver) = mailbox::channel();
+        let _ = data.find(
+            SearchRequest {
+                id: QueryId(5),
+                query: "fixture".into(),
+                append: false,
+            },
+            &receiver,
+        );
+        let batch = rx.try_recv().unwrap();
+        assert_eq!(batch.outcome, SearchOutcome::Partial);
+        assert!(batch.items.is_empty());
+    }
+
+    #[test]
+    fn rebuild_terminates_inflight_query_with_its_original_identity() {
+        let (tx, rx) = mpsc::channel();
+        let mut data = FileData::new(
+            move |batch| tx.send(batch).unwrap(),
+            None,
+            Arc::new(Mutex::new(FileState::Ready)),
+        );
+        let (sender, receiver) = mailbox::channel();
+        sender.send(SearcherMessage::Init(String::new())).unwrap();
+        let next = data.find(
+            SearchRequest {
+                id: QueryId(7),
+                query: "fixture".into(),
+                append: false,
+            },
+            &receiver,
+        );
+        assert!(matches!(next.as_slice(), [SearcherMessage::Init(_)]));
+        let batch = rx.try_recv().unwrap();
+        assert_eq!(batch.id, QueryId(7));
+        assert_eq!(batch.outcome, SearchOutcome::Cancelled);
+    }
+
+    #[test]
     fn unavailable_index_completes_accepted_query_without_loading_forever() {
         let (batches, results) = mpsc::channel();
         let data = FileData::new(
@@ -1014,6 +1128,7 @@ mod tests {
             .unwrap();
         let batch = results.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(batch.id, QueryId(1));
+        assert_eq!(batch.outcome, SearchOutcome::Unavailable);
         assert!(batch.items.is_empty());
         sender.send(SearcherMessage::Shutdown).unwrap();
         worker.join().unwrap();

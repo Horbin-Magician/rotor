@@ -184,7 +184,7 @@ impl Mode {
 }
 pub struct PinView {
     services: Arc<Services>,
-    settings: Config,
+    settings: Arc<Config>,
     image: PreparedImage,
     record: ShotterConfig,
     id: Option<u32>,
@@ -226,7 +226,7 @@ impl PinView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = services.settings();
+        let settings = services.settings_snapshot();
         window.set_window_title(&pin_title(&settings, init.id));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -661,6 +661,23 @@ impl PinView {
             });
         }));
         cx.notify();
+    }
+    /// Resolve request ownership without entering unrelated GPUI windows.
+    pub fn accepts_event(&self, event: &RuntimeEvent) -> bool {
+        match event {
+            RuntimeEvent::Pin(PinEvent::Created { id, .. }) => self.pending_create == Some(*id),
+            RuntimeEvent::Pin(PinEvent::Updated { id, .. }) => self.pending_update == Some(*id),
+            RuntimeEvent::Pin(PinEvent::Deleted { id, .. } | PinEvent::Exported { id, .. }) => self
+                .pending_finish
+                .as_ref()
+                .is_some_and(|finish| finish.id == *id),
+            RuntimeEvent::OcrFinished { id, .. } => self
+                .mode
+                .ocr()
+                .is_some_and(|session| session.pending == Some(*id)),
+            RuntimeEvent::SettingsSaved { result: Ok(_), .. } => true,
+            _ => false,
+        }
     }
     pub fn handle_event(
         &mut self,

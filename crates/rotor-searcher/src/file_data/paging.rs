@@ -14,6 +14,7 @@ struct VolumePage {
 /// have a head (or be exhausted) before selecting the globally highest rank.
 #[derive(Default)]
 pub(super) struct MergePages {
+    pub incomplete: bool,
     volumes: Vec<VolumePage>,
 }
 
@@ -23,6 +24,7 @@ impl MergePages {
     }
     pub fn new(count: usize) -> Self {
         Self {
+            incomplete: false,
             volumes: (0..count).map(|_| VolumePage::default()).collect(),
         }
     }
@@ -56,11 +58,15 @@ impl MergePages {
                     .collect();
                 target.cursor = page.cursor;
             }
-            None => target.exhausted = true,
+            None => {
+                self.incomplete = true;
+                target.exhausted = true;
+            }
         }
     }
 
     pub fn finish_missing(&mut self) {
+        self.incomplete = true;
         for page in &mut self.volumes {
             if page.items.is_empty() {
                 page.exhausted = true;

@@ -45,13 +45,13 @@ pub struct Volume {
 }
 
 impl Volume {
-    pub fn new(drive: String) -> Volume {
-        #[cfg(not(test))]
-        let excluded_dirs = ExcludedDirs::from_config();
-        #[cfg(test)]
-        let excluded_dirs = ExcludedDirs::default();
+    pub(in crate::file_data) fn configured(
+        drive: String,
+        options: &super::super::IndexOptions,
+    ) -> Volume {
+        let excluded_dirs = options.excluded.clone();
         Self {
-            cache_path: cache::index_path(&drive, &excluded_dirs),
+            cache_path: cache::path_in(&options.profile, &drive, &excluded_dirs),
             drive,
             drive_frn: 0x5000000000005,
             ujd: Ioctl::USN_JOURNAL_DATA_V0::default(),

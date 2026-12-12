@@ -179,6 +179,12 @@ pub fn handle_event(event: &RuntimeEvent, cx: &mut App) {
         }
     }
     for (handle, view) in views(cx) {
+        if !view
+            .upgrade()
+            .is_some_and(|pin| pin.read(cx).accepts_event(event))
+        {
+            continue;
+        }
         let _ = handle.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| view.handle_event(event, window, cx));
         });

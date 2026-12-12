@@ -1,12 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(not(test))]
-use rotor_common::AppConfig;
-
-#[cfg(not(test))]
-pub const SEARCH_EXCLUDED_DIRS_CONFIG_KEY: &str = "search_excluded_dirs";
-
 #[derive(Clone, Debug, Default)]
 pub struct ExcludedDirs {
     names: HashSet<String>,
@@ -25,13 +19,8 @@ impl ExcludedDirs {
         paths.sort_unstable();
         format!("{names:?}\n{paths:?}")
     }
-    #[cfg(not(test))]
-    pub fn from_config() -> Self {
-        let value = AppConfig::lock_global()
-            .get(SEARCH_EXCLUDED_DIRS_CONFIG_KEY)
-            .cloned()
-            .unwrap_or_default();
-        parse_excluded_dirs(&value, home_dir().as_deref())
+    pub fn from_settings(value: &str) -> Self {
+        parse_excluded_dirs(value, home_dir().as_deref())
     }
 
     pub fn is_excluded_name(&self, name: &str) -> bool {

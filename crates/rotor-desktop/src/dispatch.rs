@@ -33,6 +33,26 @@ pub(crate) fn handle_event(event: RuntimeEvent, cx: &mut App) {
         request_quit(cx);
         return;
     }
+    if let RuntimeEvent::ShortcutSyncNeeded { id, config, reason } = &event {
+        let state = cx.global_mut::<ShellState>();
+        if !std::sync::Arc::ptr_eq(config, &state.config) {
+            return;
+        }
+        log::warn!("Retrying shortcut registration for {}: {reason}", id.0);
+        if let Err(error) = state
+            .system
+            .prepare(*id, config)
+            .and_then(|()| state.system.finish(*id, true))
+        {
+            let message = if config.locale().is_chinese() {
+                format!("设置已保存，快捷键未生效。{error}")
+            } else {
+                format!("Settings saved, but shortcuts could not be applied. {error}")
+            };
+            crate::publish_warning(message, cx);
+        }
+        return;
+    }
     if let RuntimeEvent::SettingsCoordination(request) = event {
         match request {
             rotor_runtime::SettingsCoordination::Prepare {
@@ -62,7 +82,14 @@ pub(crate) fn handle_event(event: RuntimeEvent, cx: &mut App) {
         capture::completed(id, result, cx);
         return;
     }
-    pins::handle_event(&event, cx);
+    if matches!(
+        event,
+        RuntimeEvent::Pin(_)
+            | RuntimeEvent::OcrFinished { .. }
+            | RuntimeEvent::SettingsSaved { result: Ok(_), .. }
+    ) {
+        pins::handle_event(&event, cx);
+    }
     if let RuntimeEvent::SelectionFinished { id, result } = event {
         if cx.global::<ShellState>().pending_selection != Some(id) {
             return;
@@ -91,7 +118,18 @@ pub(crate) fn handle_event(event: RuntimeEvent, cx: &mut App) {
         }
         return;
     }
-    if let Some((handle, view)) = cx.global::<ShellState>().search() {
+    if matches!(
+        event,
+        RuntimeEvent::Search(_)
+            | RuntimeEvent::SearchIcons(_)
+            | RuntimeEvent::Chat { .. }
+            | RuntimeEvent::ChatFinished { .. }
+            | RuntimeEvent::IndexState(_)
+            | RuntimeEvent::IndexStatus { .. }
+            | RuntimeEvent::FileOpened { .. }
+            | RuntimeEvent::SettingsSaved { result: Ok(_), .. }
+    ) && let Some((handle, view)) = cx.global::<ShellState>().search()
+    {
         let _ = handle.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| view.handle_event(&event, window, cx));
         });
@@ -136,12 +174,30 @@ pub(crate) fn handle_event(event: RuntimeEvent, cx: &mut App) {
             });
         }
     }
-    if let Some((handle, view)) = cx.global::<ShellState>().translator() {
+    if matches!(
+        event,
+        RuntimeEvent::Translation { .. }
+            | RuntimeEvent::TranslationFinished { .. }
+            | RuntimeEvent::SettingsSaved { result: Ok(_), .. }
+    ) && let Some((handle, view)) = cx.global::<ShellState>().translator()
+    {
         let _ = handle.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| view.handle_event(&event, window, cx));
         });
     }
-    if let Some((handle, view)) = cx.global::<ShellState>().settings() {
+    if matches!(
+        event,
+        RuntimeEvent::Update(_)
+            | RuntimeEvent::AiProviderTested { .. }
+            | RuntimeEvent::Overview { .. }
+            | RuntimeEvent::SearchUsageCleared { .. }
+            | RuntimeEvent::StartupChanged { .. }
+            | RuntimeEvent::SettingsSaved { .. }
+            | RuntimeEvent::IndexState(_)
+            | RuntimeEvent::IndexStatus { .. }
+            | RuntimeEvent::QuickFinished { .. }
+    ) && let Some((handle, view)) = cx.global::<ShellState>().settings()
+    {
         let _ = handle.update(cx, |_, window, cx| {
             let _ = view.update(cx, |view, cx| view.handle_event(event, window, cx));
         });

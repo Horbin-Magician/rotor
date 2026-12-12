@@ -44,7 +44,7 @@ pub enum SettingsCoordination {
 
 pub(super) async fn settings_loop(
     config: Arc<Mutex<ConfigService>>,
-    published: Arc<Mutex<Config>>,
+    published: Arc<Mutex<Arc<Config>>>,
     receiver: Receiver<SettingsCommand>,
     events: Sender<RuntimeEvent>,
     coordinate_shortcuts: Arc<AtomicBool>,
@@ -106,7 +106,7 @@ pub(super) async fn settings_loop(
                     }
                 }
                 if coordinated {
-                    let mut candidate = lock(&published).clone();
+                    let mut candidate = lock(&published).as_ref().clone();
                     candidate.extend(changes.clone());
                     let (reply, response) = oneshot::channel();
                     let result = if events
@@ -120,7 +120,9 @@ pub(super) async fn settings_loop(
                         .await
                         .is_ok()
                     {
-                        await_coordination(response, "preparation").await
+                        await_coordination(response, "preparation", &events).await
+                    } else if !coordinate_shortcuts.load(Ordering::Acquire) {
+                        Ok(false)
                     } else {
                         Err("Shortcut coordinator is unavailable".into())
                     };
@@ -140,7 +142,7 @@ pub(super) async fn settings_loop(
                     config
                         .set_many(changes)
                         .map_err(|error| error.to_string())?;
-                    Ok(config.get_all())
+                    Ok(Arc::new(config.get_all()))
                 })
                 .await
                 .map_err(|error| error.to_string())
@@ -148,7 +150,8 @@ pub(super) async fn settings_loop(
                 if let Ok(snapshot) = &result {
                     *lock(&published) = snapshot.clone();
                 }
-                if coordinated {
+                let mut reconcile = None;
+                if coordinated && coordinate_shortcuts.load(Ordering::Acquire) {
                     let (reply, response) = oneshot::channel();
                     let finished = if events
                         .send(RuntimeEvent::SettingsCoordination(
@@ -161,20 +164,34 @@ pub(super) async fn settings_loop(
                         .await
                         .is_ok()
                     {
-                        await_coordination(response, "completion").await
+                        await_coordination(response, "completion", &events).await
+                    } else if !coordinate_shortcuts.load(Ordering::Acquire) {
+                        Ok(false)
                     } else {
                         Err("Shortcut coordinator is unavailable".into())
                     };
-                    if let Err(error) = finished {
-                        result = Err(match result {
-                            Ok(_) => error,
-                            Err(original) => format!("{original}; {error}"),
-                        });
+                    match (finished, &result) {
+                        (Ok(true), _) => {}
+                        (outcome, Ok(config)) => {
+                            let reason = outcome
+                                .err()
+                                .unwrap_or_else(|| "Shortcut registration not confirmed".into());
+                            reconcile = Some(RuntimeEvent::ShortcutSyncNeeded {
+                                id,
+                                config: config.clone(),
+                                reason,
+                            });
+                        }
+                        (Err(error), Err(original)) => result = Err(format!("{original}; {error}")),
+                        _ => {}
                     }
                 }
                 let _ = events
                     .send(RuntimeEvent::SettingsSaved { id, result })
                     .await;
+                if let Some(event) = reconcile {
+                    let _ = events.send(event).await;
+                }
             }
             SettingsCommand::Flush(sender) => {
                 let _ = sender.send(());
@@ -189,14 +206,19 @@ pub(super) async fn settings_loop(
 async fn await_coordination(
     response: oneshot::Receiver<Result<(), String>>,
     stage: &str,
-) -> Result<(), String> {
-    match tokio::time::timeout(COORDINATION_TIMEOUT, response).await {
-        Ok(reply) => reply.unwrap_or_else(|_| Err("Shortcut coordinator stopped".into())),
-        Err(_) => {
-            log::warn!(
-                "Shortcut coordinator did not answer {stage} within {COORDINATION_TIMEOUT:?}; continuing without it"
-            );
-            Ok(())
+    events: &Sender<RuntimeEvent>,
+) -> Result<bool, String> {
+    tokio::select! {
+        biased;
+        reply = response => match reply {
+            Ok(result) => result.map(|_|true),
+            Err(_) if events.is_closed() => Ok(false),
+            Err(_) => Err("Shortcut coordinator stopped".into()),
+        },
+        _ = events.closed() => Ok(false),
+        _ = tokio::time::sleep(COORDINATION_TIMEOUT) => {
+            log::warn!("Shortcut coordinator did not answer {stage} within {COORDINATION_TIMEOUT:?}");
+            Ok(false)
         }
     }
 }
