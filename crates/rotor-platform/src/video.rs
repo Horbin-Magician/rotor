@@ -69,12 +69,7 @@ fn temp_output_path(output: &Path) -> Result<PathBuf, String> {
 }
 
 fn commit_temp_file(temp: &Path, output: &Path) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    if output.exists() {
-        std::fs::remove_file(output)
-            .map_err(|e| format!("Cannot replace existing output file: {e}"))?;
-    }
-    std::fs::rename(temp, output)
+    rotor_common::persistence::commit_temp_file(temp, output)
         .map_err(|e| format!("Cannot move exported video to destination: {e}"))
 }
 

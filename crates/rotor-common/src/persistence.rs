@@ -65,12 +65,10 @@ fn atomic_write_impl(
             write(&mut file)?;
             file.sync_all()?;
             drop(file);
-            fs::rename(&temporary, path)
+            commit_temp_file(&temporary, path)
         })();
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
-        } else {
-            sweep_stale_temporaries(parent, path);
         }
         return result;
     }
@@ -80,45 +78,68 @@ fn atomic_write_impl(
     ))
 }
 
-/// Remove `.{name}.{pid}.{seq}.tmp` files that earlier, crashed processes left
-/// beside a file this process has just replaced. Files of the current process
-/// may belong to a concurrent write and are kept; removal failures only warn.
-fn sweep_stale_temporaries(parent: &Path, path: &Path) {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
-    };
-    let prefix = format!(".{name}.");
-    for entry in entries.flatten() {
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            continue;
-        };
-        let Some(middle) = file_name
-            .strip_prefix(&prefix)
-            .and_then(|rest| rest.strip_suffix(".tmp"))
-        else {
-            continue;
-        };
-        let Some((pid, sequence)) = middle.split_once('.') else {
-            continue;
-        };
-        let Ok(pid) = pid.parse::<u32>() else {
-            continue;
-        };
-        if pid == std::process::id()
-            || sequence.is_empty()
-            || !sequence.bytes().all(|byte| byte.is_ascii_digit())
-        {
+/// Commit a finished, closed file from the destination directory. Both supported
+/// platforms replace an existing file on rename without deleting it first.
+pub fn commit_temp_file(temp: &Path, output: &Path) -> io::Result<()> {
+    fs::rename(temp, output)
+}
+
+/// Call after acquiring the profile instance guard, before starting any writers.
+/// Never sweep an arbitrary user-selected export directory.
+pub fn cleanup_profile_temporaries(profile: &Path) {
+    for relative in ["", "pins", "pins/images", ".search-index"] {
+        let mut parent = profile.to_path_buf();
+        if Path::new(relative).iter().any(|component| {
+            parent.push(component);
+            !fs::symlink_metadata(&parent).is_ok_and(|m| m.file_type().is_dir())
+        }) {
             continue;
         }
-        if let Err(error) = fs::remove_file(entry.path()) {
-            log::warn!(
-                "Cannot remove stale temporary file {}: {error}",
-                entry.path().display()
-            );
+        let Ok(entries) = fs::read_dir(&parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(stem) = name.strip_prefix('.').and_then(|v| v.strip_suffix(".tmp")) else {
+                continue;
+            };
+            let mut parts = stem.rsplitn(3, '.');
+            let (Some(seq), Some(pid), Some(target)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if seq.parse::<u64>().is_err() || pid.parse::<u32>().is_err() {
+                continue;
+            }
+            let managed = match relative {
+                "" => matches!(target, "config.toml" | "search-usage.json"),
+                "pins" => target == "record.toml",
+                "pins/images" => target
+                    .strip_suffix(".png")
+                    .is_some_and(|v| v.parse::<u32>().is_ok()),
+                ".search-index" => target
+                    .strip_suffix(".idx")
+                    .is_some_and(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit())),
+                _ => false,
+            };
+            if managed
+                && entry.file_type().is_ok_and(|t| t.is_file())
+                && entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|m| m.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() >= 86400)
+            {
+                if let Err(error) = fs::remove_file(entry.path()) {
+                    log::warn!(
+                        "Cannot remove stale temporary file {}: {error}",
+                        entry.path().display()
+                    );
+                }
+            }
         }
     }
 }
@@ -128,7 +149,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn successful_replacement_sweeps_only_other_processes_temporaries() {
+    fn replacement_preserves_other_writers_and_cleanup_only_removes_old_managed_files() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         let other_pid = std::process::id().wrapping_add(1);
@@ -149,6 +170,16 @@ mod tests {
         }
         atomic_write(&path, b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(stale.exists());
+        cleanup_profile_temporaries(directory.path());
+        assert!(stale.exists());
+        fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(90000))
+            .unwrap();
+        cleanup_profile_temporaries(directory.path());
         assert!(!stale.exists());
         for kept in [&own, &unrelated, &longer_name] {
             assert_eq!(fs::read(kept).unwrap(), b"leftover");
@@ -163,6 +194,51 @@ mod tests {
         assert!(atomic_write(&blocked, b"new").is_err());
         assert_eq!(fs::read(&blocked_stale).unwrap(), b"leftover");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 6);
+    }
+
+    #[test]
+    fn concurrent_process_commit_cannot_remove_in_progress_temporary() {
+        const FIXTURE: &str = "ROTOR_TEST_CONCURRENT_ATOMIC_WRITE";
+        const TEST_NAME: &str = concat!(
+            "persistence::tests::",
+            "concurrent_process_commit_cannot_remove_in_progress_temporary"
+        );
+        if let Some(dir) = std::env::var_os(FIXTURE) {
+            assert_eq!(
+                fs::canonicalize(dir).unwrap(),
+                fs::canonicalize(".").unwrap()
+            );
+            atomic_write(Path::new("./export.png"), b"second").unwrap();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("export.png");
+        atomic_write_private_with(&target, |file| {
+            file.write_all(b"first")?;
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", TEST_NAME])
+                .current_dir(dir.path())
+                .env(FIXTURE, dir.path())
+                .output()?;
+            assert!(child.status.success(), "{child:?}");
+            assert_eq!(fs::read(&target)?, b"second");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"first");
+    }
+
+    #[test]
+    fn failed_commit_keeps_original_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("output.mp4");
+        fs::write(&dest, b"old").unwrap();
+        let temp = dir.path().join("finished");
+        assert!(commit_temp_file(&temp, &dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        fs::write(&temp, b"new").unwrap();
+        commit_temp_file(&temp, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
     }
 
     #[cfg(unix)]

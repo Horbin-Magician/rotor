@@ -526,14 +526,7 @@ pub fn export_gif(
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
-    #[cfg(target_os = "windows")]
-    if output.exists() {
-        if let Err(error) = std::fs::remove_file(output) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(format!("Cannot replace existing GIF file: {error}"));
-        }
-    }
-    if let Err(error) = std::fs::rename(&temp, output) {
+    if let Err(error) = rotor_common::persistence::commit_temp_file(&temp, output) {
         let _ = std::fs::remove_file(&temp);
         return Err(format!("Cannot move exported GIF to destination: {error}"));
     }
