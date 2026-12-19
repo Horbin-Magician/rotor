@@ -149,10 +149,11 @@ pub(super) fn begin(
                     if height == previous_height {
                         return;
                     }
+                    let first_review = previous_height.is_none();
                     previous_height = height;
                     if let Some(height) = height {
                         let _ = record_window.update(cx, |_, window, cx| {
-                            expand_review_panel(window, height, cx);
+                            resize_review_panel(window, height, first_review, cx);
                         });
                     }
                 })
@@ -413,78 +414,85 @@ fn review_origin(
     )
 }
 
-fn expand_review_panel(window: &mut Window, height: f32, cx: &mut App) {
-    // The view fills the client area; the native window supplies its only
-    // outline and corner mask. Stop blurring once recording is complete.
-    window.set_background_appearance(WindowBackgroundAppearance::Transparent);
-    let source = cx
-        .global::<ShellState>()
-        .capture
-        .record
-        .as_ref()
-        .map(|record| (record.source_monitor.clone(), record.source_rect));
-    let source_display = source.as_ref().and_then(|(monitor, _)| {
-        cx.displays()
-            .into_iter()
-            .find(|display| u64::from(display.id()) as u32 == monitor.id)
-    });
-    let Some(display) = source_display
-        .clone()
+/// Keep the dragged top-left corner fixed, shifting only if the new size
+/// would put controls outside the current display's work area.
+fn resized_review_origin(
+    work: (f32, f32, f32, f32),
+    origin: (f32, f32),
+    height: f32,
+) -> (f32, f32) {
+    let (x, y, width, available_height) = work;
+    (
+        origin
+            .0
+            .clamp(x, x + (width - SCREEN_RECORD_REVIEW_WIDTH).max(0.)),
+        origin.1.clamp(y, y + (available_height - height).max(0.)),
+    )
+}
+
+fn resize_review_panel(window: &mut Window, height: f32, first_review: bool, cx: &mut App) {
+    if first_review {
+        window.set_background_appearance(WindowBackgroundAppearance::Transparent);
+    }
+    // Only the transition from the recording bar to the review is tied to
+    // the capture display. Later changes may follow a drag to another screen.
+    let state = cx.global::<ShellState>();
+    let source = state.capture.record.as_ref().filter(|_| first_review);
+    let source_display =
+        source.and_then(|record| capture_display(record.source_monitor.id, cx).ok());
+    let selection = source.filter(|_| source_display.is_some());
+    let display = source_display
         .or_else(|| window.display(cx))
-        .or_else(|| cx.primary_display())
-    else {
-        window.resize(size(px(SCREEN_RECORD_REVIEW_WIDTH), px(height)));
-        return;
-    };
-    let work = display.visible_bounds();
-    let display_bounds = display.bounds();
-    let work_rect = (
-        work.left().as_f32(),
-        work.top().as_f32(),
-        work.size.width.as_f32(),
-        work.size.height.as_f32(),
+        .or_else(|| cx.primary_display());
+    let scale = selection.map_or_else(
+        || window.scale_factor(),
+        |record| record.source_monitor.scale_factor,
     );
-    let selection = match (&source, source_display) {
-        (Some((monitor, rect)), Some(_)) => (
-            display_bounds.left().as_f32() + rect.x as f32 / monitor.scale_factor,
-            display_bounds.top().as_f32() + rect.y as f32 / monitor.scale_factor,
-            rect.width as f32 / monitor.scale_factor,
-            rect.height as f32 / monitor.scale_factor,
-        ),
-        // If the captured display was disconnected, use the current work area
-        // rather than moving the review to stale off-screen coordinates.
-        _ => work_rect,
-    };
-    let (x, y) = review_origin(work_rect, selection, height);
-    let target_id = u64::from(display.id()) as u32;
-    let target_monitor = cx
-        .global::<ShellState>()
-        .monitors
-        .iter()
-        .find(|monitor| monitor.id == target_id)
-        .cloned()
-        .or_else(|| {
-            source
-                .map(|(monitor, _)| monitor)
-                .filter(|monitor| monitor.id == target_id)
-        });
-    let scale = target_monitor
-        .as_ref()
-        .map_or(window.scale_factor(), |monitor| monitor.scale_factor);
-    #[cfg(target_os = "macos")]
-    let (native_x, native_y) = (x * scale, y * scale);
-    #[cfg(target_os = "windows")]
-    let (native_x, native_y) = target_monitor
-        .as_ref()
-        .map_or((x * scale, y * scale), |monitor| {
-            (
-                monitor.x as f32 + (x - display_bounds.left().as_f32()) * scale,
-                monitor.y as f32 + (y - display_bounds.top().as_f32()) * scale,
-            )
-        });
+    let work = display.map(|display| {
+        let bounds = display.visible_bounds();
+        // GPUI uses display-local points on macOS and desktop coordinates on Windows.
+        #[cfg(target_os = "macos")]
+        let (dx, dy) = {
+            let id = u64::from(display.id()) as u32;
+            let monitor = state
+                .monitors
+                .iter()
+                .find(|m| m.id == id)
+                .or_else(|| selection.map(|record| &record.source_monitor));
+            monitor.map_or((0., 0.), |m| (m.x as f32, m.y as f32))
+        };
+        #[cfg(target_os = "windows")]
+        let (dx, dy) = (0., 0.);
+        (
+            dx + bounds.left().as_f32(),
+            dy + bounds.top().as_f32(),
+            bounds.size.width.as_f32(),
+            bounds.size.height.as_f32(),
+        )
+    });
     let result = HasWindowHandle::window_handle(window)
         .map_err(|error| error.to_string())
         .and_then(|handle| {
+            let (x, y) = if first_review {
+                let work = work.ok_or("Recording display unavailable")?;
+                let rect = selection.map_or(work, |record| {
+                    let monitor = &record.source_monitor;
+                    let (dx, dy) = rotor_platform::monitor::pixel_origin_offset(monitor);
+                    let rect = record.source_rect;
+                    (
+                        ((monitor.x + dx) as f32 + rect.x as f32) / scale,
+                        ((monitor.y + dy) as f32 + rect.y as f32) / scale,
+                        rect.width as f32 / scale,
+                        rect.height as f32 / scale,
+                    )
+                });
+                review_origin(work, rect, height)
+            } else {
+                let (x, y, _, _) = rotor_platform::overlay::client_bounds(handle, scale)?;
+                let origin = (x as f32 / scale, y as f32 / scale);
+                work.map_or(origin, |work| resized_review_origin(work, origin, height))
+            };
+            let (native_x, native_y) = (x * scale, y * scale);
             rotor_platform::overlay::set_client_bounds(
                 handle,
                 native_x.round() as i32,
@@ -597,7 +605,7 @@ pub fn handle_event(id: OperationId, event: ScreenRecordEvent, cx: &mut App) {
 mod tests {
     use super::{
         PANEL_GAP, SCREEN_RECORD_PANEL_HEIGHT as H, SCREEN_RECORD_PANEL_WIDTH as W, panel_origin,
-        review_origin,
+        resized_review_origin, review_origin,
     };
 
     #[test]
@@ -657,10 +665,23 @@ mod tests {
             review_origin(work, (600., 400., 80., 40.), 184.),
             (480., 328.)
         );
-        // Revealing GIF options grows around the same selection center.
+    }
+
+    #[test]
+    fn review_format_and_confirmation_follow_the_dragged_window() {
+        let work = (-1600., 25., 1600., 825.);
+        let mut origin = (-1204.5, 270.5);
+        for height in [220., 184., 144., 220., 150., 260.] {
+            origin = resized_review_origin(work, origin, height);
+            assert_eq!(origin, (-1204.5, 270.5));
+        }
         assert_eq!(
-            review_origin(work, (360., 180., 640., 480.), 220.),
-            (520., 310.)
+            resized_review_origin(work, (-500., 660.), 220.),
+            (-500., 630.)
+        );
+        assert_eq!(
+            resized_review_origin(work, (-1600., 25.), 144.),
+            (-1600., 25.)
         );
     }
 

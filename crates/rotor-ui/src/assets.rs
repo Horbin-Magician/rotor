@@ -17,7 +17,10 @@ gpui_kit::assets::icon_assets!(
         MoveUpRight,
         Type,
         ScanText,
-        Download
+        Download,
+        GripVertical,
+        Film,
+        Image
     ]
 );
 
@@ -68,8 +71,14 @@ mod tests {
     use gpui_kit::assets::IconName;
 
     #[test]
-    fn annotation_toolbar_icons_load_from_application_assets() {
+    fn toolbar_icons_load_from_application_assets() {
         for icon in [
+            IconName::GripVertical,
+            IconName::Film,
+            IconName::Image,
+            IconName::Pause,
+            IconName::Play,
+            IconName::FolderOpen,
             IconName::ChevronLeft,
             IconName::Square,
             IconName::MousePointer2,

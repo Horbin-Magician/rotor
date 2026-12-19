@@ -11,6 +11,60 @@ fn key_hint(key: &'static str, color: u32) -> Div {
         .child(key)
 }
 
+pub(crate) fn selection_hint(locale: Locale) -> Div {
+    let shortcuts = [
+        ("R", locale.pick("截图", "Screenshot")),
+        ("L", locale.pick("长截图", "Long capture")),
+        ("Esc", locale.pick("取消", "Cancel")),
+    ];
+    div()
+        .debug_selector(|| "record-selection-hint".into())
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(14.))
+        .py(px(10.))
+        .rounded(px(10.))
+        .bg(rgba(BACKGROUND << 8 | 0xf2))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(rgb(RECORD)),
+                )
+                .child(locale.pick(
+                    "框选区域开始录屏 · 无声音",
+                    "Select an area to record · No audio",
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(12.))
+                .pl(px(16.))
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .children(shortcuts.map(|(key, label)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(key_hint(key, TEXT))
+                        .child(label)
+                })),
+        )
+}
+
 #[derive(Clone, Copy)]
 enum ButtonTone {
     Primary,
@@ -29,14 +83,14 @@ fn button(id: &'static str, tone: ButtonTone) -> Stateful<Div> {
         .gap(px(5.))
         .h(px(32.))
         .px(px(10.))
-        .rounded(px(6.))
+        .rounded(px(8.))
         .cursor_pointer()
         .text_size(px(12.))
         .when(matches!(tone, ButtonTone::Primary), |button| {
             button
-                .bg(rgb(0x2f7fc1))
-                .text_color(rgb(0xffffff))
-                .hover(|style| style.bg(rgb(0x3a8fd4)))
+                .bg(rgb(ACCENT))
+                .text_color(rgb(WELL))
+                .hover(|style| style.bg(rgb(0xb1ddff)))
         })
         .when(matches!(tone, ButtonTone::Danger), |button| {
             button
@@ -49,7 +103,7 @@ fn button(id: &'static str, tone: ButtonTone) -> Stateful<Div> {
                 .border_1()
                 .border_color(rgb(LINE))
                 .text_color(rgb(TEXT))
-                .hover(|style| style.bg(rgb(0x1e2935)))
+                .hover(|style| style.bg(rgb(LINE)))
         })
 }
 
@@ -61,12 +115,44 @@ pub(super) fn recording_button(id: &'static str) -> Stateful<Div> {
         .flex_none()
         .items_center()
         .justify_center()
-        .gap(px(6.))
-        .w(px(66.))
+        .gap(px(4.))
+        .w(px(76.))
         .h(px(32.))
+        .rounded(px(8.))
+        .cursor_pointer()
+}
+
+fn segment(id: &'static str, selected: bool, height: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(px(height))
         .rounded(px(6.))
         .cursor_pointer()
-        .hover(|style| style.bg(rgba(0xffffff1f)))
+        .text_color(rgb(MUTED))
+        .when(selected, |tab| {
+            tab.bg(rgb(0x29445e))
+                .text_color(rgb(ACCENT))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(!selected, |tab| {
+            tab.hover(|style| style.bg(rgb(BACKGROUND)).text_color(rgb(TEXT)))
+        })
+}
+
+fn segments() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .p(px(3.))
+        .gap(px(3.))
+        .rounded(px(9.))
+        .bg(rgb(WELL))
 }
 
 impl Render for ScreenRecordView {
@@ -85,8 +171,6 @@ impl Render for ScreenRecordView {
             || (self.limit.is_some() && self.last_export.is_none())
         {
             WARNING
-        } else if self.last_export.is_some() && self.phase == Phase::Ready {
-            SUCCESS
         } else {
             0xc3d0dc
         };
@@ -114,133 +198,116 @@ impl Render for ScreenRecordView {
                     .flex()
                     .flex_col()
                     .min_w_0()
+                    .flex_1()
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(pick("录屏", "Recording")),
+                            .text_size(px(15.))
+                            .line_height(px(19.))
+                            .child(format_duration(self.elapsed_ms)),
                     )
                     .child(
                         div()
                             .text_size(px(11.))
+                            .line_height(px(15.))
                             .text_color(rgb(MUTED))
-                            .child(format!(
-                                "{} · {} × {}",
-                                format_duration(self.elapsed_ms),
-                                self.dimensions.0,
-                                self.dimensions.1
-                            )),
+                            .child(format!("{} × {}", self.dimensions.0, self.dimensions.1)),
                     ),
             );
 
-        let extra_row =
-            match self.phase {
-                Phase::Ready if !self.confirm_discard => {
-                    let preset_bar = div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(MUTED))
-                                .child(pick("GIF 画质", "GIF quality")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .p(px(2.))
-                                .gap(px(2.))
-                                .rounded(px(6.))
-                                .bg(rgb(WELL))
-                                .children([GifPreset::Standard, GifPreset::High].map(|preset| {
-                                    let selected = self.gif_preset == preset;
-                                    let id = match preset {
-                                        GifPreset::Standard => "gif-preset-standard",
-                                        GifPreset::High => "gif-preset-high",
-                                    };
-                                    div()
-                                        .id(id)
-                                        .debug_selector(move || id.into())
-                                        .px(px(8.))
-                                        .py(px(2.))
-                                        .rounded(px(4.))
-                                        .text_size(px(11.))
-                                        .cursor_pointer()
-                                        .when(selected, |tab| {
-                                            tab.bg(rgb(0x243242)).text_color(rgb(TEXT))
-                                        })
-                                        .when(!selected, |tab| {
-                                            tab.text_color(rgb(MUTED))
-                                                .hover(|s| s.text_color(rgb(TEXT)))
-                                        })
-                                        .child(match preset {
-                                            GifPreset::Standard => pick("标准", "Standard"),
-                                            GifPreset::High => pick("高清", "High"),
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if this.dialog_open || this.confirm_discard {
-                                                return;
-                                            }
-                                            this.gif_preset = preset;
-                                            cx.notify();
-                                        }))
-                                })),
-                        );
-                    let formats = div().flex().gap(px(6.)).children(
-                        [ExportFormat::Mp4, ExportFormat::Gif].map(|format| {
-                            let selected = self.format == format;
-                            let id = match format {
-                                ExportFormat::Mp4 => "format-mp4",
-                                ExportFormat::Gif => "format-gif",
+        let extra_row = match self.phase {
+            Phase::Ready if !self.confirm_discard => {
+                let preset_bar = div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(pick("GIF 画质", "GIF quality")),
+                    )
+                    .child(segments().w(px(166.)).text_size(px(12.)).children(
+                        [GifPreset::Standard, GifPreset::High].map(|preset| {
+                            let selected = self.gif_preset == preset;
+                            let id = match preset {
+                                GifPreset::Standard => "gif-preset-standard",
+                                GifPreset::High => "gif-preset-high",
                             };
-                            button(id, ButtonTone::Secondary)
-                                .when(selected, |tab| {
-                                    tab.border_color(rgb(ACCENT)).bg(rgba(ACCENT << 8 | 0x22))
-                                })
-                                .flex_1()
-                                .child(match format {
-                                    ExportFormat::Mp4 => pick("MP4 视频", "MP4 video"),
-                                    ExportFormat::Gif => pick("GIF 动图", "GIF animation"),
+                            segment(id, selected, 22.)
+                                .child(match preset {
+                                    GifPreset::Standard => pick("标准", "Standard"),
+                                    GifPreset::High => pick("高清", "High"),
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.dialog_open && !this.confirm_discard {
-                                        this.format = format;
-                                        cx.notify();
+                                    if this.dialog_open || this.confirm_discard {
+                                        return;
                                     }
+                                    this.gif_preset = preset;
+                                    cx.notify();
                                 }))
                         }),
-                    );
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_none()
-                            .gap(px(8.))
-                            .child(formats)
-                            .when(self.format == ExportFormat::Gif, |stack| {
-                                stack.child(preset_bar)
-                            })
-                            .into_any_element(),
-                    )
-                }
-                Phase::Exporting { progress, .. } => {
-                    let pct = progress.fraction();
-                    let bar = div()
+                    ));
+                let formats = segments().text_size(px(12.)).children(
+                    [ExportFormat::Mp4, ExportFormat::Gif].map(|format| {
+                        let selected = self.format == format;
+                        let id = match format {
+                            ExportFormat::Mp4 => "format-mp4",
+                            ExportFormat::Gif => "format-gif",
+                        };
+                        let (icon, label) = match format {
+                            ExportFormat::Mp4 => (IconName::Film, pick("MP4 视频", "MP4 video")),
+                            ExportFormat::Gif => {
+                                (IconName::Image, pick("GIF 动图", "GIF animation"))
+                            }
+                        };
+                        segment(id, selected, 28.)
+                            .child(symbol(icon, 15., if selected { ACCENT } else { MUTED }))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.dialog_open && !this.confirm_discard {
+                                    this.format = format;
+                                    cx.notify();
+                                }
+                            }))
+                    }),
+                );
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
                         .flex_none()
-                        .w_full()
-                        .h(px(6.))
-                        .rounded_full()
-                        .overflow_hidden()
-                        .bg(rgb(WELL))
-                        .border_1()
-                        .border_color(rgb(LINE))
-                        .child(div().h_full().w(relative(pct)).bg(rgb(ACCENT)));
-                    Some(bar.into_any_element())
-                }
-                _ => None,
-            };
+                        .gap(px(8.))
+                        .child(formats)
+                        .when(self.format == ExportFormat::Gif, |stack| {
+                            stack.child(preset_bar)
+                        })
+                        .into_any_element(),
+                )
+            }
+            Phase::Exporting { progress, .. } => {
+                let pct = progress.fraction();
+                let bar = div()
+                    .flex_none()
+                    .w_full()
+                    .h(px(6.))
+                    .debug_selector(|| "export-progress".into())
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(rgb(WELL))
+                    .child(
+                        div()
+                            .debug_selector(|| "export-progress-fill".into())
+                            .h_full()
+                            .w(relative(pct))
+                            .bg(rgb(ACCENT)),
+                    );
+                Some(bar.into_any_element())
+            }
+            _ => None,
+        };
 
         let actions = match self.phase {
             Phase::Recording | Phase::Paused | Phase::Stopping => {
@@ -253,7 +320,7 @@ impl Render for ScreenRecordView {
                 .child(
                     button("keep-screen-record", ButtonTone::Primary)
                         .flex_1()
-                        .child(pick("返回保存", "Keep recording"))
+                        .child(pick("返回保存", "Back to save"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_discard = false;
                             cx.notify();
@@ -286,7 +353,16 @@ impl Render for ScreenRecordView {
                         ExportFormat::Gif => pick("保存 GIF", "Save GIF"),
                     }
                 })
-                .child(key_hint("↵", 0xffffff))
+                .when(!disabled, |b| {
+                    b.child(key_hint(
+                        "↵",
+                        if self.last_export.is_some() {
+                            MUTED
+                        } else {
+                            WELL
+                        },
+                    ))
+                })
                 .flex_1()
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.request_export(this.format, window, cx);
@@ -295,46 +371,13 @@ impl Render for ScreenRecordView {
                     .child(pick("关闭", "Close"))
                     .when(disabled, |b| b.opacity(0.5).cursor_default())
                     .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx)));
-                let mut stack = div()
+                div()
                     .flex()
-                    .flex_col()
                     .flex_none()
-                    .gap(px(6.))
-                    .child(div().flex().gap(px(6.)).child(save).child(close));
-                let mut footer = div().flex().gap(px(6.));
-                if let Some((_, path)) = self.last_export.clone() {
-                    let open_path = path.clone();
-                    let reveal_path = path;
-                    footer = footer
-                        .child(
-                            button("open-exported-record", ButtonTone::Primary)
-                                .flex_1()
-                                .child(pick("打开", "Open"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    (this.callback)(
-                                        ScreenRecordAction::OpenFile(open_path.clone()),
-                                        window,
-                                        cx,
-                                    )
-                                })),
-                        )
-                        .child(
-                            button("reveal-exported-record", ButtonTone::Secondary)
-                                .flex_1()
-                                .child(pick("显示文件", "Reveal"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    (this.callback)(
-                                        ScreenRecordAction::RevealFile(reveal_path.clone()),
-                                        window,
-                                        cx,
-                                    )
-                                })),
-                        );
-                }
-                if self.last_export.is_some() {
-                    stack = stack.child(footer);
-                }
-                stack.into_any_element()
+                    .gap(px(8.))
+                    .child(close)
+                    .child(save)
+                    .into_any_element()
             }
             Phase::Exporting { .. } => div()
                 .flex()
@@ -375,6 +418,7 @@ impl Render for ScreenRecordView {
                     .items_center()
                     .justify_between()
                     .h(px(36.))
+                    .cursor(CursorStyle::OpenHand)
                     .gap(px(8.))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -388,16 +432,70 @@ impl Render for ScreenRecordView {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(rgba(badge_color << 8 | 0x22))
-                            .text_size(px(11.))
+                            .text_size(px(12.))
                             .text_color(rgb(badge_color))
-                            .child(div().size(px(6.)).rounded_full().bg(rgb(badge_color)))
+                            .when(badge_color == SUCCESS, |b| {
+                                b.child(symbol(IconName::Check, 15., SUCCESS))
+                            })
                             .child(badge),
                     ),
             )
+            .when(self.phase == Phase::Ready, |stack| {
+                stack.children(self.last_export.as_ref().map(|(_, path)| {
+                    let open = path.clone();
+                    let reveal = path.clone();
+                    let filename = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let full_path = path.display().to_string();
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(32.))
+                        .child(
+                            div()
+                                .id("saved-record-name")
+                                .debug_selector(|| "saved-record-name".into())
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(TEXT))
+                                .child(filename)
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(full_path.clone())
+                                        .build(window, cx)
+                                }),
+                        )
+                        .child(
+                            button("open-exported-record", ButtonTone::Primary)
+                                .child(pick("打开", "Open"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    (this.callback)(
+                                        ScreenRecordAction::OpenFile(open.clone()),
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .child(
+                            button("reveal-exported-record", ButtonTone::Secondary)
+                                .child(symbol(IconName::FolderOpen, 15., TEXT))
+                                .child(pick("显示文件", "Reveal"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    (this.callback)(
+                                        ScreenRecordAction::RevealFile(reveal.clone()),
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        )
+                }))
+            })
             .children(extra_row)
             .child(
                 div()

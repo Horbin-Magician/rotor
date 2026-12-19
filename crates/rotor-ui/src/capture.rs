@@ -478,6 +478,30 @@ impl MaskView {
             cx,
         );
     }
+    fn selection_hint(&self) -> Div {
+        let message = match (&self.error, self.mode) {
+            (Some(error), _) => error.as_str(),
+            (_, CaptureMode::Record) => return crate::screen_record::selection_hint(self.locale),
+            (_, CaptureMode::Long) => self.locale.pick(
+                "长截图：框选要滚动的内容，避开侧栏和视频 · L 返回普通截图 · R 录屏 · Esc 取消",
+                "Long capture: select the scrolling content, excluding sidebars and video · L normal capture · R record screen · Esc cancel",
+            ),
+            (_, CaptureMode::Normal) => self.locale.pick(
+                "L 长截图 · R 录屏 · Esc 取消",
+                "L long capture · R record screen · Esc cancel",
+            ),
+        };
+        div()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .opacity(0.75)
+            .bg(rgb(0x202428))
+            .text_color(rgb(0xffffff))
+            .text_size(px(14.))
+            .child(message.to_owned())
+    }
+
     fn color(&self) -> String {
         let [r, g, b, _] = self.pixel(0, 0);
         format!("#{r:02x}{g:02x}{b:02x}")
@@ -681,39 +705,17 @@ impl Render for MaskView {
                         "Copy color (C)"
                     }),
             );
-        root.when(self.start.is_none(), |root| {
+        let root = root.when(self.start.is_none(), |root| {
             root.child(
                 div()
                     .absolute()
                     .bottom(px(16.))
                     .left(px(16.))
                     .max_w(px((width - 32.).max(0.)))
-                    .opacity(0.75)
-                    .child(
-                        div().px_3().py_2().rounded_md()
-                            .bg(rgb(0x202428)).text_color(rgb(0xffffff)).text_size(px(14.))
-                            .child((if let Some(error) = &self.error {
-                                error.as_str()
-                            } else {
-                                match self.mode {
-                                    CaptureMode::Long => self.locale.pick(
-                                        "长截图：框选要滚动的内容，避开侧栏和视频 · L 返回普通截图 · R 录屏 · Esc 取消",
-                                        "Long capture: select the scrolling content, excluding sidebars and video · L normal capture · R record screen · Esc cancel",
-                                    ),
-                                    CaptureMode::Record => self.locale.pick(
-                                        "录屏：框选后开始录制，无声音 · R 返回截图 · L 长截图 · Esc 取消",
-                                        "Screen record: select a region to start, without audio · R screenshot · L long capture · Esc cancel",
-                                    ),
-                                    CaptureMode::Normal => self.locale.pick(
-                                        "L 长截图 · R 录屏 · Esc 取消",
-                                        "L long capture · R record screen · Esc cancel",
-                                    ),
-                                }
-                            }).to_owned()),
-                    ),
+                    .child(self.selection_hint()),
             )
-        })
-            .when(self.pointer_inside, |root| root.child(magnifier))
+        });
+        root.when(self.pointer_inside, |root| root.child(magnifier))
             // Native window hover changes also cover leaving without a final
             // mouse move (Windows reports this separately from MouseExitEvent).
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {

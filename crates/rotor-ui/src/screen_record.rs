@@ -1,4 +1,4 @@
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{assets::IconName, prelude::*, *};
 use rotor_common::{Config, Locale};
 use rotor_runtime::{
     ExportFormat, ExportProgress, GifPreset, ScreenRecordLimit, ScreenRecordStatus,
@@ -10,13 +10,13 @@ pub const SCREEN_RECORD_PANEL_HEIGHT: f32 = 48.;
 pub const SCREEN_RECORD_REVIEW_WIDTH: f32 = 320.;
 pub const SCREEN_RECORD_REVIEW_HEIGHT: f32 = 184.;
 
-const BACKGROUND: u32 = 0x141c25;
-const WELL: u32 = 0x0b1118;
-const LINE: u32 = 0x2a3644;
-const TEXT: u32 = 0xe4edf5;
-const MUTED: u32 = 0x93a4b5;
-const ACCENT: u32 = 0x4ba3e3;
-const RECORD: u32 = 0xe85d5d;
+const BACKGROUND: u32 = 0x19212c;
+const WELL: u32 = 0x10161f;
+const LINE: u32 = 0x384556;
+const TEXT: u32 = 0xf2f6fc;
+const MUTED: u32 = 0xafbed0;
+const ACCENT: u32 = 0x94ceff;
+const RECORD: u32 = 0xff737b;
 const SUCCESS: u32 = 0x6fd6a3;
 const WARNING: u32 = 0xffc36b;
 
@@ -148,7 +148,7 @@ impl ScreenRecordView {
                     } else {
                         0.
                     }
-                    + if self.last_export.is_some() { 38. } else { 0. },
+                    + if self.last_export.is_some() { 40. } else { 0. },
             ),
         }
     }
@@ -377,16 +377,14 @@ impl ScreenRecordView {
             Phase::Recording => (pick("录制中", "Recording"), RECORD),
             Phase::Paused => (pick("已暂停", "Paused"), WARNING),
             Phase::Stopping => (pick("正在停止", "Stopping"), ACCENT),
+            Phase::Ready if self.confirm_discard => (pick("未保存", "Unsaved"), WARNING),
+            Phase::Ready if self.error.is_some() => (pick("保存失败", "Save failed"), WARNING),
             Phase::Ready if self.last_export.is_some() => (pick("已保存", "Saved"), SUCCESS),
-            Phase::Ready => (pick("待保存", "Ready to save"), SUCCESS),
-            Phase::Exporting {
-                format: ExportFormat::Mp4,
-                ..
-            } => (pick("保存中", "Saving"), ACCENT),
-            Phase::Exporting {
-                format: ExportFormat::Gif,
-                ..
-            } => (pick("保存中", "Saving"), ACCENT),
+            Phase::Ready => (pick("待保存", "Ready"), ACCENT),
+            Phase::Exporting { .. } if self.cancelling_export => {
+                (pick("取消中", "Cancelling"), WARNING)
+            }
+            Phase::Exporting { .. } => (pick("保存中", "Saving"), ACCENT),
         }
     }
 
@@ -435,12 +433,12 @@ impl ScreenRecordView {
             .size_full()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(12.))
+            .gap(px(5.))
+            .pl(px(8.))
             .pr(px(7.))
             // Native window blur supplies the frost; the flat translucent tint
             // keeps controls legible without highlights or simulated refraction.
-            .bg(rgba(0x18222e99))
+            .bg(rgba(0x141d29ce))
             .text_color(rgb(0xf4f7fb))
             .text_size(px(12.))
             .on_mouse_down(
@@ -457,7 +455,7 @@ impl ScreenRecordView {
                     .min_w_0()
                     .h_full()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .cursor(CursorStyle::OpenHand)
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(drag_hint).build(window, cx)
@@ -468,15 +466,28 @@ impl ScreenRecordView {
                             (this.callback)(ScreenRecordAction::Move, window, cx);
                         }),
                     )
-                    .child(div().size(px(7.)).flex_none().rounded_full().bg(rgb(color)))
+                    .child(symbol(IconName::GripVertical, 14., MUTED))
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(rgba(color << 8 | 0x30))
+                            .child(div().size(px(8.)).rounded_full().bg(rgb(color))),
+                    )
                     .child(
                         div()
                             .id("screen-record-status")
                             .debug_selector(|| "screen-record-status".into())
-                            .text_size(px(14.))
+                            .text_size(px(15.))
+                            .whitespace_nowrap()
+                            .when(paused, |t| t.text_color(rgb(WARNING)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if stopping {
-                                pick("整理中", "Finishing").to_owned()
+                                pick("整理中", "Ending…").to_owned()
                             } else {
                                 format!(
                                     "{:02}:{:02}",
@@ -492,8 +503,15 @@ impl ScreenRecordView {
             .child(div().w(px(1.)).h(px(18.)).flex_none().bg(rgba(0xffffff26)))
             .child(
                 recording_button("pause-screen-record")
+                    .hover(|style| style.bg(rgba(0xffffff1f)))
                     .when(stopping || self.pending_status.is_some(), |b| {
                         b.opacity(0.5).cursor_default()
+                    })
+                    .when(paused, |b| b.text_color(rgb(WARNING)))
+                    .child(if paused {
+                        symbol(IconName::Play, 13., WARNING)
+                    } else {
+                        symbol(IconName::Pause, 13., TEXT)
                     })
                     .child(if paused {
                         pick("继续", "Resume")
@@ -507,9 +525,11 @@ impl ScreenRecordView {
             )
             .child(
                 recording_button("stop-screen-record")
-                    .bg(rgba(0xffffff14))
+                    .w(px(66.))
+                    .bg(rgba(0xff737b28))
+                    .hover(|style| style.bg(rgba(0xff737b45)))
                     .when(stopping, |b| b.opacity(0.5).cursor_default())
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(rgb(0xff737b)))
+                    .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(RECORD)))
                     .child(pick("停止", "Stop"))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(stop_hint).build(window, cx)
@@ -541,14 +561,9 @@ impl ScreenRecordView {
             Phase::Paused => pick("暂停期间不计入录制时长", "Paused time is excluded").into(),
             Phase::Stopping => pick("正在整理录屏…", "Finishing recording…").into(),
             Phase::Ready => {
-                if let Some((_, path)) = &self.last_export {
-                    return path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                }
-                if let Some(limit) = self.limit {
+                if self.last_export.is_none()
+                    && let Some(limit) = self.limit
+                {
                     return match limit {
                         ScreenRecordLimit::LowDiskSpace => pick(
                             "磁盘空间不足，请保存到空间充足的磁盘。",
@@ -563,7 +578,7 @@ impl ScreenRecordView {
                 }
                 match self.format {
                     ExportFormat::Mp4 => {
-                        pick("原画视频，无声音", "Full-resolution video, without audio").into()
+                        pick("原始分辨率 · 无声音", "Original resolution · No audio").into()
                     }
                     ExportFormat::Gif => {
                         let (w, h) = self.gif_preset.target_dimensions(
@@ -575,16 +590,12 @@ impl ScreenRecordView {
                     }
                 }
             }
-            Phase::Exporting { progress, .. } => {
+            Phase::Exporting { format, progress } => {
                 if self.cancelling_export {
-                    return pick(
-                        "正在取消，录屏将保留…",
-                        "Cancelling; your recording will be kept…",
-                    )
-                    .into();
+                    return pick("录屏将保留，可重新保存。", "Your recording will be kept.").into();
                 }
                 let pct = (progress.fraction() * 100.).round() as u32;
-                format!("{} {pct}%", pick("正在保存", "Saving"))
+                format!("{}  ·  {pct}%", format.extension().to_ascii_uppercase())
             }
         }
     }
@@ -615,6 +626,15 @@ fn format_duration(ms: u64) -> String {
 
 mod panel;
 use panel::recording_button;
+pub(crate) use panel::selection_hint;
+
+fn symbol(icon: IconName, size: f32, color: u32) -> impl IntoElement {
+    svg()
+        .path(icon.path())
+        .size(px(size))
+        .flex_none()
+        .text_color(rgb(color))
+}
 
 #[cfg(test)]
 mod tests {
@@ -804,6 +824,16 @@ mod tests {
                 },
                 cx,
             );
+            assert_eq!(view.hint(), "GIF  ·  50%");
+        });
+        let exporting_height = view.read_with(cx, |view, _| view.review_height().unwrap());
+        cx.simulate_resize(size(px(SCREEN_RECORD_REVIEW_WIDTH), px(exporting_height)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let track = cx.debug_bounds("export-progress").unwrap();
+        let fill = cx.debug_bounds("export-progress-fill").unwrap();
+        assert_eq!(fill.size.width * 2., track.size.width);
+        assert!(cx.debug_bounds("cancel-export-record").unwrap().bottom() <= px(exporting_height));
+        view.update(cx, |view, cx| {
             view.export_finished(ExportFormat::Gif, out_path.clone(), Ok(()), cx);
         });
         let saved_height = view.read_with(cx, |view, _| view.review_height().unwrap());
@@ -821,13 +851,29 @@ mod tests {
             assert!(bounds.right() <= px(SCREEN_RECORD_REVIEW_WIDTH));
             assert!(bounds.size.height >= px(17.));
         }
-        let open_btn = cx.debug_bounds("open-exported-record").unwrap().center();
+        let name = cx.debug_bounds("saved-record-name").unwrap();
+        let open = cx.debug_bounds("open-exported-record").unwrap();
+        assert!(name.right() < open.left());
+        assert!(open.bottom() < cx.debug_bounds("format-gif").unwrap().top());
+        let open_btn = open.center();
         cx.simulate_mouse_down(open_btn, MouseButton::Left, Default::default());
         cx.simulate_mouse_up(open_btn, MouseButton::Left, Default::default());
         assert_eq!(
             actions.borrow().last(),
             Some(&ScreenRecordAction::OpenFile(out_path))
         );
+        cx.simulate_keystrokes("enter");
+        view.update(cx, |view, cx| {
+            view.export_finished(
+                ExportFormat::Gif,
+                PathBuf::from("/tmp/retry.gif"),
+                Err("Disk full".into()),
+                cx,
+            );
+            assert_eq!(view.badge().0, "Save failed");
+            assert_eq!(view.hint(), "Disk full");
+            assert!(view.last_export.is_some());
+        });
     }
     #[gpui::test]
     fn closing_and_cancelling_keep_unsaved_recordings(cx: &mut gpui::TestAppContext) {

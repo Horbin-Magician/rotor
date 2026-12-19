@@ -76,7 +76,11 @@ fn long_capture_key_routes_selection_and_reset_restores_normal_mode(cx: &mut gpu
     view.read_with(cx, |view, _| assert_eq!(view.mode, CaptureMode::Long));
     cx.simulate_keystrokes("r");
     view.read_with(cx, |view, _| assert_eq!(view.mode, CaptureMode::Record));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("record-selection-hint").is_some());
     cx.simulate_keystrokes("r");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("record-selection-hint").is_none());
     view.read_with(cx, |view, _| assert_eq!(view.mode, CaptureMode::Normal));
     cx.simulate_keystrokes("l");
     view.read_with(cx, |view, _| assert_eq!(view.mode, CaptureMode::Long));
