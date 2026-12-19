@@ -151,7 +151,8 @@ fn stage(directory: &Path, production: bool) -> Result<()> {
         let resource_dir = contents.join("Resources");
         fs::create_dir_all(&executable_dir)?;
         fs::create_dir_all(&resource_dir)?;
-        let mut dictionary = plist::Dictionary::new();
+        let mut dictionary: plist::Dictionary =
+            plist::from_file(root().join("native/recording.plist"))?;
         for (key, value) in [
             ("CFBundleExecutable", info.executable_name.as_str()),
             ("CFBundleIdentifier", info.identifier.as_str()),

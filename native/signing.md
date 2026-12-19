@@ -67,7 +67,8 @@ Hardened Runtime and a secure timestamp, verifies the bundle, submits a ZIP to
 Apple, requires `Accepted`, staples and validates the ticket, and checks Gatekeeper.
 Both the updater archive and DMG contain that stapled application. The DMG is then
 signed, notarized, stapled and assessed as well. Only after success is the final
-package inventory generated. No relaxed Hardened Runtime entitlements are enabled.
+package inventory generated. The app receives the audio-input entitlement for
+optional microphone recording. No Hardened Runtime protections are disabled.
 An unsuccessful command leaves incomplete output for diagnosis; do not distribute
 it or sign it with the updater key. Retry using a new output directory.
 

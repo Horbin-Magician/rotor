@@ -5,6 +5,16 @@ mod native_identity;
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    // cargo run launches a bare executable without the staged app's Info.plist.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let plist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../native/recording.plist");
+        println!("cargo:rerun-if-changed={}", plist.display());
+        println!(
+            "cargo:rustc-link-arg-bin=rotor-desktop=-Wl,-sectcreate,__TEXT,__info_plist,{}",
+            plist.display()
+        );
+        return;
+    }
     println!("cargo:rerun-if-changed=../../assets/icons/icon.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

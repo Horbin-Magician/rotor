@@ -46,6 +46,11 @@ impl Signing {
         if runtime {
             command.args(["--options", "runtime"]);
         }
+        if path.extension().is_some_and(|ext| ext == "app") {
+            command
+                .arg("--entitlements")
+                .arg(crate::root().join("native/entitlements.plist"));
+        }
         run(command.arg(path))
     }
 
