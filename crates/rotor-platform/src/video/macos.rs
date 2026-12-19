@@ -1,3 +1,4 @@
+use crate::audio::{AAC_BITRATE, SAMPLE_RATE};
 use block2::RcBlock;
 use objc2::{
     class,
@@ -14,6 +15,17 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
+
+extern "C" {
+    fn rotor_mp4_audio_input(writer: *const AnyObject, rate: u32, bitrate: u32) -> *mut AnyObject;
+    fn rotor_mp4_append_audio(
+        input: *const AnyObject,
+        samples: *const [i16; 2],
+        frames: usize,
+        start: i64,
+        rate: i32,
+    ) -> bool;
+}
 
 #[link(name = "AVFoundation", kind = "framework")]
 extern "C" {
@@ -118,6 +130,7 @@ pub(super) struct NativeMp4Writer {
     writer: Retained<AnyObject>,
     input: Retained<AnyObject>,
     adaptor: Retained<AnyObject>,
+    audio: Option<Retained<AnyObject>>,
     last_pts_ms: Option<u64>,
     last_end_ms: u64,
     last_frame: Option<(Vec<u8>, usize, u32, u32)>,
@@ -130,6 +143,7 @@ impl NativeMp4Writer {
         height: u32,
         fps: u32,
         bitrate: u32,
+        with_audio: bool,
     ) -> Result<Self, String> {
         let path_str = temp_path
             .to_str()
@@ -257,6 +271,18 @@ impl NativeMp4Writer {
             ];
             let adaptor = adaptor.ok_or("Could not create pixel buffer adaptor")?;
 
+            let audio = if with_audio {
+                Some(
+                    Retained::from_raw(rotor_mp4_audio_input(
+                        Retained::as_ptr(&writer),
+                        SAMPLE_RATE,
+                        AAC_BITRATE,
+                    ))
+                    .ok_or("AVAssetWriter rejected AAC audio input")?,
+                )
+            } else {
+                None
+            };
             let started: Bool = msg_send![&*writer, startWriting];
             if !started.as_bool() {
                 return Err(writer_error(
@@ -270,6 +296,7 @@ impl NativeMp4Writer {
                 writer,
                 input,
                 adaptor,
+                audio,
                 last_pts_ms: None,
                 last_end_ms: 0,
                 last_frame: None,
@@ -297,6 +324,56 @@ impl NativeMp4Writer {
         Ok(())
     }
 
+    fn ready(&self, input: &AnyObject) -> Result<bool, String> {
+        autoreleasepool(|_| unsafe {
+            let status: isize = msg_send![&*self.writer, status];
+            if status == AV_WRITER_STATUS_FAILED || status == AV_WRITER_STATUS_CANCELLED {
+                return Err(writer_error(
+                    &self.writer,
+                    "AVAssetWriter failed while writing",
+                ));
+            }
+            let ready: Bool = msg_send![input, isReadyForMoreMediaData];
+            Ok(ready.as_bool())
+        })
+    }
+
+    pub(super) fn video_ready(&self) -> Result<bool, String> {
+        self.ready(&self.input)
+    }
+
+    pub(super) fn audio_ready(&self) -> Result<bool, String> {
+        self.ready(self.audio.as_ref().ok_or("MP4 has no audio input")?)
+    }
+
+    fn wait_for_input(&self, input: &AnyObject) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !self.ready(input)? {
+            if Instant::now() >= deadline {
+                return Err("Timed out waiting for AVAssetWriter input".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+
+    pub(super) fn write_audio(&mut self, samples: &[[i16; 2]], start: u64) -> Result<(), String> {
+        let input = self.audio.as_ref().ok_or("MP4 has no audio input")?;
+        autoreleasepool(|_| unsafe {
+            self.wait_for_input(input)?;
+            if !rotor_mp4_append_audio(
+                Retained::as_ptr(input),
+                samples.as_ptr(),
+                samples.len(),
+                start as i64,
+                SAMPLE_RATE as i32,
+            ) {
+                return Err(writer_error(&self.writer, "Failed to append PCM audio"));
+            }
+            Ok(())
+        })
+    }
+
     fn append_buffer(
         &self,
         bgra: &[u8],
@@ -306,24 +383,7 @@ impl NativeMp4Writer {
         pts_ms: u64,
     ) -> Result<(), String> {
         autoreleasepool(|_| unsafe {
-            let deadline = Instant::now() + Duration::from_secs(15);
-            loop {
-                let status: isize = msg_send![&*self.writer, status];
-                if status == AV_WRITER_STATUS_FAILED || status == AV_WRITER_STATUS_CANCELLED {
-                    return Err(writer_error(
-                        &self.writer,
-                        "AVAssetWriter failed while writing",
-                    ));
-                }
-                let ready: Bool = msg_send![&*self.input, isReadyForMoreMediaData];
-                if ready.as_bool() {
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    return Err("Timed out waiting for AVAssetWriter input".into());
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            self.wait_for_input(&self.input)?;
 
             let mut pb: *mut CVBuffer = ptr::null_mut();
             let pool: *mut CVPixelBufferPool = msg_send![&*self.adaptor, pixelBufferPool];
@@ -387,7 +447,18 @@ impl NativeMp4Writer {
         })
     }
 
-    pub(super) fn finish(mut self) -> Result<(), String> {
+    pub(super) fn end_audio(&mut self) {
+        if let Some(audio) = self.audio.take() {
+            autoreleasepool(|_| unsafe {
+                let _: () = msg_send![&*audio, markAsFinished];
+            });
+        }
+    }
+
+    pub(super) fn end_video(&mut self) -> Result<(), String> {
+        if self.last_frame.is_none() {
+            return Ok(());
+        }
         // Hold the final frame to its recorded end timestamp so single-frame or
         // trailing-static clips keep their true duration in players.
         if let (Some(last_pts), Some((frame, stride, width, height))) =
@@ -399,6 +470,15 @@ impl NativeMp4Writer {
         }
         autoreleasepool(|_| unsafe {
             let _: () = msg_send![&*self.input, markAsFinished];
+        });
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> Result<(), String> {
+        self.end_audio();
+        self.end_video()?;
+        autoreleasepool(|_| unsafe {
+            let _: () = msg_send![&*self.writer, endSessionAtSourceTime: CMTime::from_millis(self.last_end_ms)];
             let done = Arc::new((Mutex::new(false), Condvar::new()));
             let signal = done.clone();
             let block = RcBlock::new(move || {

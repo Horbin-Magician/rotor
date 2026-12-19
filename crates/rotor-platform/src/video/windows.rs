@@ -1,16 +1,20 @@
+use crate::audio::{AAC_BITRATE, SAMPLE_RATE};
 use std::{os::windows::ffi::OsStrExt, path::Path};
 use windows::{
     core::PCWSTR,
     Win32::{
         Foundation::RPC_E_CHANGED_MODE,
         Media::MediaFoundation::{
-            IMFAttributes, IMFMediaType, IMFSinkWriter, MFCreateAttributes, MFCreateMediaType,
-            MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Video,
-            MFShutdown, MFStartup, MFVideoFormat_H264, MFVideoFormat_RGB32,
-            MFVideoInterlace_Progressive, MFSTARTUP_NOSOCKET, MF_MT_AVG_BITRATE,
-            MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-            MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-            MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING, MF_VERSION,
+            IMFAttributes, IMFMediaType, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM,
+            MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+            MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup,
+            MFVideoFormat_H264, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
+            MFSTARTUP_NOSOCKET, MF_MT_AAC_PAYLOAD_TYPE, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+            MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
+            MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE,
+            MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+            MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+            MF_SINK_WRITER_DISABLE_THROTTLING, MF_VERSION,
         },
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED},
     },
@@ -62,6 +66,7 @@ pub(super) struct NativeMp4Writer {
     // Field drop order is important: release COM objects before MFShutdown / CoUninitialize.
     sink_writer: IMFSinkWriter,
     stream_index: u32,
+    audio_index: Option<u32>,
     last_pts_100ns: Option<i64>,
     _mf: MfGuard,
     _com: ComGuard,
@@ -74,6 +79,7 @@ impl NativeMp4Writer {
         height: u32,
         fps: u32,
         bitrate: u32,
+        with_audio: bool,
     ) -> Result<Self, String> {
         let com = ComGuard::initialize()?;
         let mf = MfGuard::startup()?;
@@ -84,7 +90,7 @@ impl NativeMp4Writer {
             .chain(Some(0))
             .collect();
 
-        let (sink_writer, stream_index) = unsafe {
+        let (sink_writer, stream_index, audio_index) = unsafe {
             let mut attrs: Option<IMFAttributes> = None;
             MFCreateAttributes(&mut attrs, 2).map_err(|e| e.to_string())?;
             let attrs = attrs.ok_or("Could not allocate Media Foundation attributes")?;
@@ -129,6 +135,15 @@ impl NativeMp4Writer {
                 .AddStream(&output_type)
                 .map_err(|e| format!("Could not add H.264 stream: {e}"))?;
 
+            let audio_index = if with_audio {
+                Some(
+                    add_audio(&sink_writer)
+                        .map_err(|e| format!("Could not add AAC stream: {e}"))?,
+                )
+            } else {
+                None
+            };
+
             let input_type: IMFMediaType = MFCreateMediaType().map_err(|e| e.to_string())?;
             input_type
                 .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -160,12 +175,13 @@ impl NativeMp4Writer {
                 .BeginWriting()
                 .map_err(|e| format!("Could not start writing MP4: {e}"))?;
 
-            (sink_writer, stream_index)
+            (sink_writer, stream_index, audio_index)
         };
 
         Ok(Self {
             sink_writer,
             stream_index,
+            audio_index,
             last_pts_100ns: None,
             _mf: mf,
             _com: com,
@@ -225,10 +241,57 @@ impl NativeMp4Writer {
         Ok(())
     }
 
+    pub(super) fn write_audio(&mut self, samples: &[[i16; 2]], start: u64) -> Result<(), String> {
+        let stream = self.audio_index.ok_or("MP4 has no audio input")?;
+        let bytes = u32::try_from(std::mem::size_of_val(samples)).map_err(|e| e.to_string())?;
+        let time = |frame: u64| (frame * 10_000_000 / u64::from(SAMPLE_RATE)) as i64;
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(bytes).map_err(|e| e.to_string())?;
+            let mut dst = std::ptr::null_mut();
+            buffer
+                .Lock(&mut dst, None, None)
+                .map_err(|e| e.to_string())?;
+            std::ptr::copy_nonoverlapping(samples.as_ptr().cast::<u8>(), dst, bytes as usize);
+            buffer.Unlock().map_err(|e| e.to_string())?;
+            buffer.SetCurrentLength(bytes).map_err(|e| e.to_string())?;
+            let sample = MFCreateSample().map_err(|e| e.to_string())?;
+            sample.AddBuffer(&buffer).map_err(|e| e.to_string())?;
+            sample
+                .SetSampleTime(time(start))
+                .map_err(|e| e.to_string())?;
+            sample
+                .SetSampleDuration(time(start + samples.len() as u64) - time(start))
+                .map_err(|e| e.to_string())?;
+            self.sink_writer
+                .WriteSample(stream, &sample)
+                .map_err(|e| format!("Could not write PCM audio: {e}"))
+        }
+    }
+
     pub(super) fn finish(self) -> Result<(), String> {
         unsafe { self.sink_writer.Finalize() }
             .map_err(|e| format!("Could not finalize MP4 file: {e}"))
     }
 
     pub(super) fn cancel(self) {}
+}
+
+unsafe fn add_audio(writer: &IMFSinkWriter) -> windows::core::Result<u32> {
+    let output = MFCreateMediaType()?;
+    let input = MFCreateMediaType()?;
+    for ty in [&input, &output] {
+        ty.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        ty.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        ty.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
+        ty.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+    }
+    output.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+    output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AAC_BITRATE / 8)?;
+    output.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+    let stream = writer.AddStream(&output)?;
+    input.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+    input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+    input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * 4)?;
+    writer.SetInputMediaType(stream, &input, None)?;
+    Ok(stream)
 }

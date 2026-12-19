@@ -81,10 +81,19 @@ pub struct Mp4Writer {
     output: PathBuf,
     temp: PathBuf,
     inner: Option<native::NativeMp4Writer>,
+    audio_frames: u64,
 }
 
 impl Mp4Writer {
     pub fn create(output: &Path, config: Mp4Config) -> Result<Self, String> {
+        Self::create_with_audio(output, config, false)
+    }
+
+    pub fn create_with_audio(
+        output: &Path,
+        config: Mp4Config,
+        audio: bool,
+    ) -> Result<Self, String> {
         if config.width == 0 || config.height == 0 {
             return Err("Video dimensions cannot be zero".into());
         }
@@ -98,6 +107,7 @@ impl Mp4Writer {
             encoded_height,
             fps,
             bitrate,
+            audio,
         ) {
             Ok(writer) => writer,
             Err(error) => {
@@ -113,6 +123,7 @@ impl Mp4Writer {
             output: output.to_path_buf(),
             temp,
             inner: Some(inner),
+            audio_frames: 0,
         })
     }
 
@@ -151,6 +162,48 @@ impl Mp4Writer {
             pts_ms,
             duration_ms.max(1),
         )
+    }
+
+    /// Contiguous 48 kHz stereo signed PCM. Derive PTS from the cumulative
+    /// sample count rather than summing rounded chunk durations.
+    pub fn write_audio(&mut self, samples: &[[i16; 2]]) -> Result<(), String> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        self.inner
+            .as_mut()
+            .ok_or("MP4 writer is already finished")?
+            .write_audio(samples, self.audio_frames)?;
+        self.audio_frames += samples.len() as u64;
+        Ok(())
+    }
+
+    /// Offline AVFoundation can require more of either track before accepting
+    /// the other. Media Foundation handles backpressure inside WriteSample.
+    pub fn video_ready(&self) -> Result<bool, String> {
+        #[cfg(target_os = "macos")]
+        return self.inner.as_ref().unwrap().video_ready();
+        #[cfg(target_os = "windows")]
+        Ok(true)
+    }
+
+    pub fn audio_ready(&self) -> Result<bool, String> {
+        #[cfg(target_os = "macos")]
+        return self.inner.as_ref().unwrap().audio_ready();
+        #[cfg(target_os = "windows")]
+        Ok(true)
+    }
+
+    pub fn end_audio(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.inner.as_mut().unwrap().end_audio();
+    }
+
+    pub fn end_video(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        return self.inner.as_mut().unwrap().end_video();
+        #[cfg(target_os = "windows")]
+        Ok(())
     }
 
     pub fn finish(mut self) -> Result<(), String> {
