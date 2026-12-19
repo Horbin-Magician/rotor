@@ -22,8 +22,8 @@ const PREVIEW_HEIGHT: u32 = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenRecordLimit {
-    StorageBudget,
-    DurationLimit,
+    LowDiskSpace,
+    SpaceCheckFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,12 +346,12 @@ fn record_loop(
 
         match spool.push_bgra(elapsed_ms, bgra)? {
             Ok(()) => {}
-            Err(RecordError::StorageBudget) => {
-                limit_reached = Some(ScreenRecordLimit::StorageBudget);
+            Err(RecordError::LowDiskSpace) => {
+                limit_reached = Some(ScreenRecordLimit::LowDiskSpace);
                 break;
             }
-            Err(RecordError::DurationLimit) => {
-                limit_reached = Some(ScreenRecordLimit::DurationLimit);
+            Err(RecordError::SpaceCheckFailed) => {
+                limit_reached = Some(ScreenRecordLimit::SpaceCheckFailed);
                 break;
             }
         }

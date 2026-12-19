@@ -550,13 +550,13 @@ impl ScreenRecordView {
                 }
                 if let Some(limit) = self.limit {
                     return match limit {
-                        ScreenRecordLimit::StorageBudget => pick(
-                            "缓存已满，录屏已保留，请保存。",
-                            "Storage limit reached. Your clip is ready to save.",
+                        ScreenRecordLimit::LowDiskSpace => pick(
+                            "磁盘空间不足，请保存到空间充足的磁盘。",
+                            "Low disk space. Save to a drive with enough space.",
                         ),
-                        ScreenRecordLimit::DurationLimit => pick(
-                            "已录满 5 分钟，请保存。",
-                            "5-minute limit reached. Save your recording.",
+                        ScreenRecordLimit::SpaceCheckFailed => pick(
+                            "无法检查磁盘空间，录屏已停止，请保存。",
+                            "Cannot check disk space. Recording stopped. Save your clip.",
                         ),
                     }
                     .into();

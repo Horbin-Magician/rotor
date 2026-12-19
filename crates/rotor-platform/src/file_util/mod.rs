@@ -13,6 +13,8 @@ use macos as native;
 #[cfg(target_os = "windows")]
 use windows as native;
 
+pub use native::available_space;
+
 use file_icon_provider::get_file_icon;
 use image::RgbaImage;
 use std::error::Error;

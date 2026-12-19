@@ -16,10 +16,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-/// Maximum disk space used by one recording's temporary frame spool (512 MiB).
-pub const DEFAULT_SPOOL_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
-/// Maximum recording duration (5 minutes).
-pub const MAX_RECORD_DURATION_MS: u64 = 5 * 60 * 1000;
+/// Leave room for the OS and other writers on the temporary volume.
+const DISK_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 /// Default recording capture cadence.
 pub const DEFAULT_RECORD_FPS: u32 = 24;
 
@@ -109,8 +107,8 @@ impl ExportProgress {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordError {
-    StorageBudget,
-    DurationLimit,
+    LowDiskSpace,
+    SpaceCheckFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,7 +127,6 @@ pub struct RecordingSpool {
     height: u32,
     fps: u32,
     scale_factor: f32,
-    budget_bytes: u64,
     writer: BufWriter<NamedTempFile>,
     entries: Vec<SpoolEntry>,
     prev_bgra: Vec<u8>,
@@ -140,16 +137,6 @@ pub struct RecordingSpool {
 
 impl RecordingSpool {
     pub fn new(width: u32, height: u32, fps: u32, scale_factor: f32) -> Result<Self, String> {
-        Self::with_budget(width, height, fps, scale_factor, DEFAULT_SPOOL_BUDGET_BYTES)
-    }
-
-    pub fn with_budget(
-        width: u32,
-        height: u32,
-        fps: u32,
-        scale_factor: f32,
-        budget_bytes: u64,
-    ) -> Result<Self, String> {
         if width < 2 || height < 2 {
             return Err("Recording region must be at least 2x2 pixels".into());
         }
@@ -171,7 +158,6 @@ impl RecordingSpool {
             } else {
                 1.
             },
-            budget_bytes,
             writer: BufWriter::with_capacity(256 * 1024, file),
             entries: Vec::new(),
             prev_bgra: Vec::new(),
@@ -211,29 +197,63 @@ impl RecordingSpool {
                 bgra.len()
             ));
         }
-        if pts_ms > MAX_RECORD_DURATION_MS {
-            return Ok(Err(RecordError::DurationLimit));
-        }
+        let directory = self
+            .writer
+            .get_ref()
+            .path()
+            .parent()
+            .ok_or("Missing recording directory")?;
+        self.append_frame(
+            pts_ms,
+            bgra,
+            rotor_platform::file_util::available_space(directory),
+        )
+    }
+
+    fn append_frame(
+        &mut self,
+        pts_ms: u64,
+        bgra: Vec<u8>,
+        available: std::io::Result<u64>,
+    ) -> Result<Result<(), RecordError>, String> {
+        let available = match available {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if self.entries.is_empty() {
+                    return Err(format!("Could not check recording disk space: {error}"));
+                }
+                return Ok(Err(RecordError::SpaceCheckFailed));
+            }
+        };
         let pts_ms = pts_ms.max(self.duration_ms);
         let dirty = if self.entries.is_empty() {
             Some((0, 0, self.width, self.height))
         } else {
             diff_rect::<4>(&self.prev_bgra, &bgra, self.width, self.height)
         };
+        let patch_bytes = dirty.map_or(0, |(_, _, w, h)| u64::from(w) * u64::from(h) * 4);
+        if available <= DISK_RESERVE_BYTES.saturating_add(patch_bytes) {
+            return self.low_disk_space();
+        }
         if let Some((x, y, w, h)) = dirty {
-            let patch_bytes = u64::from(w) * u64::from(h) * 4;
-            if self.spool_bytes.saturating_add(patch_bytes) > self.budget_bytes {
-                return Ok(Err(RecordError::StorageBudget));
-            }
             let file_offset = self.spool_bytes;
             let stride = self.width as usize * 4;
             let row_start = x as usize * 4;
             let row_len = w as usize * 4;
-            for row in y as usize..(y + h) as usize {
-                let offset = row * stride + row_start;
-                self.writer
-                    .write_all(&bgra[offset..offset + row_len])
-                    .map_err(|e| format!("Could not write recording frame: {e}"))?;
+            let result = (y as usize..(y + h) as usize)
+                .try_for_each(|row| {
+                    let offset = row * stride + row_start;
+                    self.writer.write_all(&bgra[offset..offset + row_len])
+                })
+                .and_then(|()| self.writer.flush());
+            if let Err(error) = result {
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+                ) {
+                    return self.low_disk_space();
+                }
+                return Err(format!("Could not write recording frame: {error}"));
             }
             self.spool_bytes += patch_bytes;
             self.entries.push(SpoolEntry {
@@ -251,18 +271,20 @@ impl RecordingSpool {
         Ok(Ok(()))
     }
 
-    /// Flush the spool and turn it into an immutable clip ready for MP4/GIF export.
-    pub fn finish(mut self, final_elapsed_ms: u64) -> Result<RecordedClip, String> {
+    fn low_disk_space(&self) -> Result<Result<(), RecordError>, String> {
+        if self.entries.is_empty() {
+            return Err("Insufficient disk space to start recording".into());
+        }
+        Ok(Err(RecordError::LowDiskSpace))
+    }
+
+    pub fn finish(self, final_elapsed_ms: u64) -> Result<RecordedClip, String> {
         if self.entries.is_empty() {
             return Err("No frames were recorded".into());
         }
-        self.writer
-            .flush()
-            .map_err(|e| format!("Could not flush recording spool: {e}"))?;
-        let file = self
-            .writer
-            .into_inner()
-            .map_err(|e| format!("Could not finalize recording spool: {}", e.error()))?;
+        // Each indexed patch was flushed. Discard any incomplete tail after a
+        // disk-full write without retrying it and losing the preceding frames.
+        let (file, _) = self.writer.into_parts();
         let frame_period_ms = (1000 / u64::from(self.fps.max(1))).max(1);
         let duration_ms = final_elapsed_ms
             .max(self.duration_ms.saturating_add(frame_period_ms))
@@ -788,21 +810,54 @@ mod tests {
     }
 
     #[test]
-    fn spool_enforces_storage_budget_and_duration_limit() {
-        let mut spool = RecordingSpool::with_budget(8, 8, 24, 1., 300).unwrap();
-        let f0 = solid_bgra(8, 8, [0, 0, 0, 255]); // 256 bytes
-        assert!(spool.push_bgra(0, f0).unwrap().is_ok());
-        let f1 = solid_bgra(8, 8, [255, 0, 0, 255]); // +256 > 300
-        assert_eq!(
-            spool.push_bgra(40, f1).unwrap(),
-            Err(RecordError::StorageBudget)
-        );
+    fn long_recording_stops_before_using_reserve_and_keeps_complete_frames() {
         let mut spool = RecordingSpool::new(8, 8, 24, 1.).unwrap();
+        let frame = solid_bgra(8, 8, [0, 0, 0, 255]);
+        let changed = solid_bgra(8, 8, [255, 0, 0, 255]);
+        spool
+            .append_frame(0, frame.clone(), Ok(DISK_RESERVE_BYTES + 257))
+            .unwrap()
+            .unwrap();
+        spool
+            .append_frame(3_600_000, frame.clone(), Ok(DISK_RESERVE_BYTES + 1))
+            .unwrap()
+            .unwrap();
         assert_eq!(
             spool
-                .push_bgra(MAX_RECORD_DURATION_MS + 1, solid_bgra(8, 8, [0, 0, 0, 255]))
+                .append_frame(3_600_040, changed, Ok(DISK_RESERVE_BYTES + 255))
                 .unwrap(),
-            Err(RecordError::DurationLimit)
+            Err(RecordError::LowDiskSpace)
+        );
+        let clip = spool.finish(3_600_080).unwrap();
+        assert_eq!(clip.captured_frames(), 2);
+        clip.replay(&|| false, |_, _, _, duration, pixels| {
+            assert_eq!(duration, 3_600_080);
+            assert_eq!(pixels, frame);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn checks_space_even_on_static_screen() {
+        let mut spool = RecordingSpool::new(8, 8, 24, 1.).unwrap();
+        let frame = solid_bgra(8, 8, [0, 0, 0, 255]);
+        assert!(spool.append_frame(0, frame.clone(), Ok(0)).is_err());
+        spool
+            .append_frame(0, frame.clone(), Ok(DISK_RESERVE_BYTES + 1024))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            spool
+                .append_frame(40, frame.clone(), Ok(DISK_RESERVE_BYTES))
+                .unwrap(),
+            Err(RecordError::LowDiskSpace)
+        );
+        assert_eq!(
+            spool
+                .append_frame(80, frame, Err(std::io::Error::other("unavailable")))
+                .unwrap(),
+            Err(RecordError::SpaceCheckFailed)
         );
     }
 

@@ -50,3 +50,15 @@ pub(super) fn reveal_in_folder(file_path: &str) -> Result<(), Box<dyn Error>> {
         .spawn()?;
     Ok(())
 }
+
+pub fn available_space(directory: &std::path::Path) -> std::io::Result<u64> {
+    use windows::{core::HSTRING, Win32::Storage::FileSystem::GetDiskFreeSpaceExW};
+    let path = HSTRING::from(directory.as_os_str());
+    let mut available = 0;
+    // SAFETY: path stays alive and the caller-available byte count is writable.
+    unsafe {
+        GetDiskFreeSpaceExW(&path, Some(&mut available), None, None)
+            .map_err(std::io::Error::other)?;
+    }
+    Ok(available)
+}
