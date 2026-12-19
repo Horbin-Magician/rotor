@@ -10,6 +10,7 @@ A native desktop toolbox built with Rust, GPUI and gpui-component.
 
 - Indexed file search with keyboard navigation, exclusions and Windows administrator launch.
 - Multi-display screenshots, pinned images, crop/zoom, pen/rectangle/arrow/text annotations, PNG and clipboard export.
+- Region recording with optional system sound, microphone narration and mixed MP4 audio, plus silent animated GIF export.
 - Local Chinese/English OCR using bundled ONNX models; annotations use installed system fonts.
 - Input and selection translation with Google or AI translation, using global DeepSeek, OpenAI, Claude and custom provider settings.
 - Configurable quick actions, shortcut recording, automatic settings saves, light/dark themes and English/Chinese interfaces.
@@ -50,6 +51,16 @@ All application and shared crates live under `crates/`; models and icons are und
 The default development identity uses `.rotor-dev`. The `production` feature selects the production identity and its `.rotor` profile. `--data-dir` or `ROTOR_DATA_DIR` selects an explicit profile.
 
 Development builds, including `cargo build --release`, fall back to this checkout's `assets/` when no deployed assets are found. This lookup is independent of the working directory. `--resource-dir` or `ROTOR_RESOURCE_DIR` explicitly overrides the resource root. Production builds require deployed assets (or an explicit override) and never fall back to the build checkout; use the staging commands below when distributing the app.
+
+## Screen recording
+
+Use the screenshot shortcut, press **R**, then select an area. Before selecting, click **System** (**S**) or **Microphone** (**M**) to enable either or both. Both start off. Rotor remembers your choices and shows them before the next recording. The area limits the picture only. System sound can include other apps and notifications. Use headphones to keep speakers out of the microphone.
+
+- The live toolbar has the same two switches and input meters. Click it to focus keyboard controls. **Space** pauses or resumes. **Enter** stops. While paused the inputs stay open for immediate resume, and paused samples are discarded.
+- Allow screen and system audio recording and microphone access when requested. If an input fails, check permissions and the default device, then click the warning icon to retry. Other inputs and video continue.
+- Set each recorded source to 0–100% before saving MP4. Both enabled sources mix into one stereo AAC track. Set both to 0% for silent video. You can export again with a different mix until you close the recording.
+
+For a synthetic sync check, run `python3 scripts/test-record-audio.py` (use `python` on Windows). Only this optional check uses `ffmpeg` and `ffprobe` to decode the native exports. It needs no screen or microphone access.
 
 ## Keyboard shortcuts
 
