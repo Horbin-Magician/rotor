@@ -17,7 +17,7 @@ members = [
 default-members = ["crates/rotor-desktop"]
 
 [workspace.package]
-version = "3.4.0"
+version = "3.5.0"
 
 [workspace.dependencies]
 gpui-kit = { version = "=0.6.6", default-features = false, features = ["component", "assets"] }
