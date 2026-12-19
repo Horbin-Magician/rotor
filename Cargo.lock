@@ -6717,6 +6717,7 @@ version = "3.4.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",
+ "cc",
  "core-foundation 0.9.4",
  "core-graphics 0.23.2",
  "dunce",

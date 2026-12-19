@@ -6,6 +6,7 @@ compile_error!("Rotor supports only Windows and macOS");
 pub mod file_util;
 pub mod sys_util;
 
+pub mod audio;
 pub mod capture;
 pub mod clipboard;
 pub mod cursor;
