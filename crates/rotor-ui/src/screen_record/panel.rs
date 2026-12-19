@@ -1,6 +1,6 @@
 use super::*;
 
-fn key_hint(key: &'static str, color: u32) -> Div {
+pub(super) fn key_hint(key: &'static str, color: u32) -> Div {
     div()
         .px(px(4.))
         .rounded(px(3.))
@@ -11,7 +11,11 @@ fn key_hint(key: &'static str, color: u32) -> Div {
         .child(key)
 }
 
-pub(crate) fn selection_hint(locale: Locale) -> Div {
+pub(crate) fn selection_hint(
+    locale: Locale,
+    sources: AudioSources,
+    cx: &mut Context<crate::MaskView>,
+) -> Div {
     let shortcuts = [
         ("R", locale.pick("截图", "Screenshot")),
         ("L", locale.pick("长截图", "Long capture")),
@@ -41,11 +45,9 @@ pub(crate) fn selection_hint(locale: Locale) -> Div {
                         .rounded_full()
                         .bg(rgb(RECORD)),
                 )
-                .child(locale.pick(
-                    "框选区域开始录屏 · 无声音",
-                    "Select an area to record · No audio",
-                )),
+                .child(locale.pick("框选区域开始录屏", "Select an area to record")),
         )
+        .child(audio::selection_controls(locale, sources, cx))
         .child(
             div()
                 .flex()
@@ -122,7 +124,7 @@ pub(super) fn recording_button(id: &'static str) -> Stateful<Div> {
         .cursor_pointer()
 }
 
-fn segment(id: &'static str, selected: bool, height: f32) -> Stateful<Div> {
+pub(super) fn segment(id: &'static str, selected: bool, height: f32) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -145,7 +147,7 @@ fn segment(id: &'static str, selected: bool, height: f32) -> Stateful<Div> {
         })
 }
 
-fn segments() -> Div {
+pub(super) fn segments() -> Div {
     div()
         .flex()
         .flex_none()
@@ -167,6 +169,8 @@ impl Render for ScreenRecordView {
         let pick = move |zh, en| locale.pick(zh, en);
         let (badge, badge_color) = self.badge();
         let hint_color = if self.error.is_some()
+            || (self.format == ExportFormat::Mp4
+                && (self.audio_errors.system.is_some() || self.audio_errors.microphone.is_some()))
             || self.confirm_discard
             || (self.limit.is_some() && self.last_export.is_none())
         {
@@ -283,6 +287,14 @@ impl Render for ScreenRecordView {
                         .child(formats)
                         .when(self.format == ExportFormat::Gif, |stack| {
                             stack.child(preset_bar)
+                        })
+                        .when(self.format == ExportFormat::Mp4, |stack| {
+                            stack.children(
+                                AudioSource::ALL
+                                    .into_iter()
+                                    .filter(|&source| self.recorded[source])
+                                    .map(|source| self.gain_row(source, cx)),
+                            )
                         })
                         .into_any_element(),
                 )

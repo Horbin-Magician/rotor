@@ -20,6 +20,10 @@ gpui_kit::assets::icon_assets!(
         Download,
         GripVertical,
         Film,
+        Mic,
+        MicOff,
+        Volume2,
+        VolumeX,
         Image
     ]
 );
@@ -75,6 +79,10 @@ mod tests {
         for icon in [
             IconName::GripVertical,
             IconName::Film,
+            IconName::Mic,
+            IconName::MicOff,
+            IconName::Volume2,
+            IconName::VolumeX,
             IconName::Image,
             IconName::Pause,
             IconName::Play,

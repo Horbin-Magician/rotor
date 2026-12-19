@@ -14,7 +14,9 @@ pub use rotor_screenshot::img_util::{
 pub use rotor_screenshot::monitor::BgraCapture;
 pub use rotor_screenshot::monitor::{current_configs as current_monitor_configs, MonitorConfig};
 pub use rotor_screenshot::pin_store::source_crop as pin_source_crop;
-pub use rotor_screenshot::recorder::{ExportFormat, ExportProgress, GifPreset, DEFAULT_RECORD_FPS};
+pub use rotor_screenshot::recorder::{
+    AudioMix, ExportFormat, ExportProgress, GifPreset, DEFAULT_RECORD_FPS, FULL_VOLUME,
+};
 pub use rotor_screenshot::session::NativeSession;
 pub use rotor_screenshot::{pin_store::StoredPin, shotter_record::ShotterConfig};
 pub use rotor_searcher::file_data::SearchIndexStatus;

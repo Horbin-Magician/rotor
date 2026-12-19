@@ -29,6 +29,7 @@ impl Services {
         monitor: MonitorConfig,
         rect: rotor_canvas::ImageRect,
         fps: u32,
+        audio: rotor_common::recording::AudioSources,
     ) -> Result<ScreenRecordControl, String> {
         self.ensure_running()?;
         screen_record::start(
@@ -36,6 +37,7 @@ impl Services {
             monitor,
             rect,
             fps,
+            audio,
             self.capture_id.clone(),
             self.events.clone(),
         )

@@ -1,5 +1,6 @@
 use super::*;
 use rotor_canvas::ImageRect;
+use rotor_common::recording::{AudioSource, AudioSources};
 use rotor_runtime::{DEFAULT_RECORD_FPS, ScreenRecordControl, ScreenRecordEvent};
 use rotor_ui::{
     SCREEN_RECORD_PANEL_HEIGHT, SCREEN_RECORD_PANEL_WIDTH, SCREEN_RECORD_REVIEW_WIDTH,
@@ -66,6 +67,7 @@ pub(super) fn begin(
     session: u64,
     frame: Arc<PreparedCapture>,
     rect: ImageRect,
+    audio: AudioSources,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), String> {
@@ -135,6 +137,7 @@ pub(super) fn begin(
                         }),
                         cx,
                     );
+                    view.set_initial_audio(audio);
                     view.set_source(scale, rect);
                     view.focus(window, cx);
                     view
@@ -218,6 +221,7 @@ pub(super) fn begin(
                 monitor.clone(),
                 rect,
                 DEFAULT_RECORD_FPS,
+                audio,
             )
             .map(|control| (control, outline))
     })();
@@ -225,6 +229,17 @@ pub(super) fn begin(
     match setup {
         Ok((control, outline)) => {
             let state = cx.global_mut::<ShellState>();
+            let previous = AudioSources::from_config(&state.config);
+            let changes: Vec<_> = AudioSource::ALL
+                .into_iter()
+                .filter(|&source| previous[source] != audio[source])
+                .map(|source| (source.key().to_owned(), audio[source].to_string()))
+                .collect();
+            if !changes.is_empty()
+                && let Err(error) = state.services.save_settings(changes)
+            {
+                log::warn!("Remember recording audio: {error}");
+            }
             state.capture.detecting = None;
             state.capture.frames.clear();
             state.capture.record = Some(ScreenRecord {
@@ -264,6 +279,22 @@ fn handle_action(session: u64, action: ScreenRecordAction, window: &mut Window, 
             #[cfg(target_os = "macos")]
             window.start_window_move();
         }
+        ScreenRecordAction::Audio {
+            source,
+            enabled,
+            revision,
+        } => {
+            let state = cx.global::<ShellState>();
+            if let Some(record) = &state.capture.record {
+                record.control.set_audio(source, enabled, revision);
+                if let Err(error) = state
+                    .services
+                    .save_settings(vec![(source.key().to_owned(), enabled.to_string())])
+                {
+                    log::warn!("Remember recording audio: {error}");
+                }
+            }
+        }
         ScreenRecordAction::Pause => {
             if let Some(record) = &cx.global::<ShellState>().capture.record {
                 record.control.pause();
@@ -283,13 +314,14 @@ fn handle_action(session: u64, action: ScreenRecordAction, window: &mut Window, 
             format,
             path,
             gif_preset,
+            mix,
             remember_directory,
         } => {
             let result = {
                 let state = cx.global_mut::<ShellState>();
                 if let Some(record) = state.capture.record.as_mut() {
                     record.remember_directory = remember_directory;
-                    record.control.export(format, path.clone(), gif_preset)
+                    record.control.export(format, path.clone(), gif_preset, mix)
                 } else {
                     Err("Screen recording session is no longer active".into())
                 }
@@ -514,6 +546,20 @@ pub fn handle_event(id: OperationId, event: ScreenRecordEvent, cx: &mut App) {
         return;
     }
     match event {
+        ScreenRecordEvent::CancelledBeforeStart => {
+            let _ = super::cancel(None, cx);
+        }
+        ScreenRecordEvent::Audio {
+            source,
+            revision,
+            result,
+        } => {
+            if let Some((_, view)) = record_view(id.0, cx) {
+                let _ = view.update(cx, |view, cx| {
+                    view.audio_result(source, revision, result, cx)
+                });
+            }
+        }
         ScreenRecordEvent::Preview(image) => {
             if let Some((handle, view)) = record_view(id.0, cx)
                 && let Ok(prepared) = rotor_ui::prepare_preview(image)
@@ -527,12 +573,13 @@ pub fn handle_event(id: OperationId, event: ScreenRecordEvent, cx: &mut App) {
             elapsed_ms,
             unique_frames,
             status,
+            levels,
             ..
         } => {
             if let Some((handle, view)) = record_view(id.0, cx) {
                 let _ = handle.update(cx, |_, _, cx| {
                     let _ = view.update(cx, |view, cx| {
-                        view.progress(elapsed_ms, unique_frames, status, cx)
+                        view.progress(elapsed_ms, unique_frames, status, levels, cx)
                     });
                 });
             }
@@ -541,6 +588,7 @@ pub fn handle_event(id: OperationId, event: ScreenRecordEvent, cx: &mut App) {
             duration_ms,
             unique_frames,
             limit,
+            audio,
             ..
         } => {
             // Recording is complete; remove the on-screen selection border.
@@ -550,7 +598,7 @@ pub fn handle_event(id: OperationId, event: ScreenRecordEvent, cx: &mut App) {
             if let Some((handle, view)) = record_view(id.0, cx) {
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = view.update(cx, |view, cx| {
-                        view.stopped(duration_ms, unique_frames, limit, cx)
+                        view.stopped(duration_ms, unique_frames, limit, audio, cx)
                     });
                     let _ = view.update(cx, |view, cx| view.focus(window, cx));
                     window.activate_window();

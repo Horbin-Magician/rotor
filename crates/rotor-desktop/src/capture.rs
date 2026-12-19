@@ -352,6 +352,8 @@ fn open_masks(session: u64, frames: Vec<Arc<PreparedCapture>>, cx: &mut App) -> 
     log::debug!(target: "rotor_capture_latency", "capture_latency id={session} stage=frames_ready monitors={} elapsed_us={}",
         frames.len(), cx.global::<ShellState>().capture.started.map_or(0, |started| started.elapsed().as_micros()));
     let locale = cx.global::<ShellState>().config.locale();
+    let audio =
+        rotor_common::recording::AudioSources::from_config(&cx.global::<ShellState>().config);
     let (cursor_display, cursor) = crate::placement::cursor_display(cx);
     let focus_id = cursor_display
         .as_ref()
@@ -386,7 +388,7 @@ fn open_masks(session: u64, frames: Vec<Arc<PreparedCapture>>, cx: &mut App) -> 
         handle
             .update(cx, |_, window, cx| {
                 view.update(cx, |view, cx| {
-                    view.reset(session, frame, locale, cx);
+                    view.reset(session, frame, locale, audio, cx);
                     if Some(monitor) == focus_id
                         && let Some(cursor) = cursor
                     {
@@ -595,6 +597,7 @@ fn mask_action(action: MaskAction, window: &mut Window, cx: &mut App) {
             monitor,
             rect,
             mode,
+            audio,
         } => {
             if cx.global::<ShellState>().capture.selecting.is_some() {
                 return;
@@ -636,7 +639,7 @@ fn mask_action(action: MaskAction, window: &mut Window, cx: &mut App) {
                     return;
                 }
                 CaptureMode::Record => {
-                    if let Err(error) = record::begin(session, frame, rect, window, cx) {
+                    if let Err(error) = record::begin(session, frame, rect, audio, window, cx) {
                         report_mask_error(session, monitor, error, cx);
                     }
                     return;

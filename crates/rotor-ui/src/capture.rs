@@ -1,7 +1,10 @@
 use gpui_kit::{component::ActiveTheme, prelude::*, *};
 use image::RgbaImage;
 use rotor_canvas::{ImagePoint, ImageRect, ImageSize};
-use rotor_common::Locale;
+use rotor_common::{
+    Locale,
+    recording::{AudioSource, AudioSources},
+};
 use rotor_runtime::{CaptureBundle, MonitorConfig};
 use std::{rc::Rc, sync::Arc};
 
@@ -203,6 +206,7 @@ pub enum MaskAction {
         monitor: u32,
         rect: ImageRect,
         mode: CaptureMode,
+        audio: AudioSources,
     },
 }
 pub type MaskCallback = Rc<dyn Fn(MaskAction, &mut Window, &mut App)>;
@@ -225,6 +229,7 @@ pub struct MaskView {
     locale: Locale,
     copied: bool,
     mode: CaptureMode,
+    audio: AudioSources,
     error: Option<String>,
     // reset() has no window; the next render applies the language/monitor title.
     title_stale: bool,
@@ -268,6 +273,7 @@ impl MaskView {
             locale,
             copied: false,
             mode: CaptureMode::Normal,
+            audio: AudioSources::default(),
             error: None,
             title_stale: false,
         }
@@ -280,6 +286,7 @@ impl MaskView {
         session: u64,
         capture: Arc<PreparedCapture>,
         locale: Locale,
+        audio: AudioSources,
         cx: &mut Context<Self>,
     ) {
         self.session = session;
@@ -295,6 +302,7 @@ impl MaskView {
         self.detected.clear();
         self.copied = false;
         self.mode = CaptureMode::Normal;
+        self.audio = audio;
         self.error = None;
         cx.notify();
     }
@@ -453,6 +461,7 @@ impl MaskView {
                     monitor: self.capture.monitor.id,
                     rect,
                     mode: self.mode,
+                    audio: self.audio,
                 },
                 window,
                 cx,
@@ -478,10 +487,17 @@ impl MaskView {
             cx,
         );
     }
-    fn selection_hint(&self) -> Div {
+    pub(crate) fn toggle_record_audio(&mut self, source: AudioSource, cx: &mut Context<Self>) {
+        if self.active && self.armed && self.start.is_none() && self.mode == CaptureMode::Record {
+            self.audio[source] = !self.audio[source];
+            cx.notify();
+        }
+    }
+
+    fn selection_hint(&self, cx: &mut Context<Self>) -> Div {
         let message = match (&self.error, self.mode) {
             (Some(error), _) => error.as_str(),
-            (_, CaptureMode::Record) => return crate::screen_record::selection_hint(self.locale),
+            (_, CaptureMode::Record) => return crate::screen_record::selection_hint(self.locale, self.audio, cx),
             (_, CaptureMode::Long) => self.locale.pick(
                 "长截图：框选要滚动的内容，避开侧栏和视频 · L 返回普通截图 · R 录屏 · Esc 取消",
                 "Long capture: select the scrolling content, excluding sidebars and video · L normal capture · R record screen · Esc cancel",
@@ -712,7 +728,7 @@ impl Render for MaskView {
                     .bottom(px(16.))
                     .left(px(16.))
                     .max_w(px((width - 32.).max(0.)))
-                    .child(self.selection_hint()),
+                    .child(self.selection_hint(cx)),
             )
         });
         root.when(self.pointer_inside, |root| root.child(magnifier))
@@ -804,6 +820,14 @@ impl Render for MaskView {
                     };
                     this.error = None;
                     cx.notify();
+                    cx.stop_propagation();
+                } else if this.mode == CaptureMode::Record
+                    && this.start.is_none()
+                    && !event.is_held
+                    && event.keystroke.modifiers == Default::default()
+                    && let Some(source) = crate::screen_record::audio_shortcut(&event.keystroke.key)
+                {
+                    this.toggle_record_audio(source, cx);
                     cx.stop_propagation();
                 } else if this.pointer_inside && event.keystroke.key.eq_ignore_ascii_case("c") {
                     cx.write_to_clipboard(ClipboardItem::new_string(this.color()));

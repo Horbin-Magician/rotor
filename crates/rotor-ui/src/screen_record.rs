@@ -1,11 +1,15 @@
 use gpui_kit::{assets::IconName, prelude::*, *};
-use rotor_common::{Config, Locale};
+use rotor_common::{
+    Config, Locale,
+    recording::{AudioPair, AudioSource, AudioSources},
+};
 use rotor_runtime::{
-    ExportFormat, ExportProgress, GifPreset, ScreenRecordLimit, ScreenRecordStatus,
+    AudioMix, ExportFormat, ExportProgress, FULL_VOLUME, GifPreset, ScreenRecordLimit,
+    ScreenRecordStatus,
 };
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
-pub const SCREEN_RECORD_PANEL_WIDTH: f32 = 280.;
+pub const SCREEN_RECORD_PANEL_WIDTH: f32 = 364.;
 pub const SCREEN_RECORD_PANEL_HEIGHT: f32 = 48.;
 pub const SCREEN_RECORD_REVIEW_WIDTH: f32 = 320.;
 pub const SCREEN_RECORD_REVIEW_HEIGHT: f32 = 184.;
@@ -26,10 +30,16 @@ pub enum ScreenRecordAction {
     Pause,
     Resume,
     Stop,
+    Audio {
+        source: AudioSource,
+        enabled: bool,
+        revision: u64,
+    },
     Export {
         format: ExportFormat,
         path: PathBuf,
         gif_preset: GifPreset,
+        mix: AudioMix,
         remember_directory: bool,
     },
     CancelExport,
@@ -64,6 +74,13 @@ pub struct ScreenRecordView {
     unique_frames: usize,
     limit: Option<ScreenRecordLimit>,
     preview: Option<Arc<RenderImage>>,
+    audio: AudioSources,
+    pending_audio: AudioSources,
+    audio_revision: AudioPair<u64>,
+    audio_errors: AudioPair<Option<String>>,
+    levels: AudioPair<u8>,
+    recorded: AudioSources,
+    mix: AudioMix,
     gif_preset: GifPreset,
     format: ExportFormat,
     confirm_discard: bool,
@@ -81,7 +98,15 @@ impl ScreenRecordView {
         callback: ScreenRecordCallback,
         cx: &mut Context<Self>,
     ) -> Self {
+        let audio = AudioSources::from_config(&settings);
         Self {
+            audio,
+            pending_audio: audio,
+            audio_revision: AudioPair::default(),
+            audio_errors: AudioPair::default(),
+            levels: AudioPair::default(),
+            recorded: AudioSources::default(),
+            mix: FULL_VOLUME,
             locale,
             settings,
             callback,
@@ -102,6 +127,11 @@ impl ScreenRecordView {
             last_export: None,
             error: None,
         }
+    }
+
+    pub fn set_initial_audio(&mut self, sources: AudioSources) {
+        self.audio = sources;
+        self.pending_audio = sources;
     }
 
     pub fn set_source(&mut self, scale_factor: f32, rect: rotor_canvas::ImageRect) {
@@ -146,7 +176,11 @@ impl ScreenRecordView {
                     + if self.format == ExportFormat::Gif {
                         36.
                     } else {
-                        0.
+                        AudioSource::ALL
+                            .iter()
+                            .filter(|&&s| self.recorded[s])
+                            .count() as f32
+                            * 36.
                     }
                     + if self.last_export.is_some() { 40. } else { 0. },
             ),
@@ -167,6 +201,7 @@ impl ScreenRecordView {
         elapsed_ms: u64,
         unique_frames: usize,
         status: ScreenRecordStatus,
+        levels: AudioPair<u8>,
         cx: &mut Context<Self>,
     ) {
         if !self.is_active_recording() {
@@ -179,6 +214,7 @@ impl ScreenRecordView {
             return;
         }
         self.pending_status = None;
+        self.levels = levels;
         self.phase = match status {
             ScreenRecordStatus::Recording => Phase::Recording,
             ScreenRecordStatus::Paused => Phase::Paused,
@@ -191,11 +227,13 @@ impl ScreenRecordView {
         duration_ms: u64,
         unique_frames: usize,
         limit: Option<ScreenRecordLimit>,
+        recorded: AudioSources,
         cx: &mut Context<Self>,
     ) {
         self.elapsed_ms = duration_ms;
         self.unique_frames = unique_frames;
         self.limit = limit;
+        self.recorded = recorded;
         self.pending_status = None;
         self.phase = Phase::Ready;
         self.error = None;
@@ -354,6 +392,7 @@ impl ScreenRecordView {
                 format,
                 path,
                 gif_preset: self.gif_preset,
+                mix: self.mix,
                 remember_directory,
             },
             window,
@@ -404,6 +443,9 @@ impl ScreenRecordView {
                     return;
                 }
             }
+            key if self.is_active_recording() && audio_shortcut(key).is_some() => {
+                self.toggle_audio(audio_shortcut(key).unwrap(), window, cx);
+            }
             "space" if self.is_active_recording() => self.toggle_pause(window, cx),
             _ => return,
         }
@@ -422,10 +464,7 @@ impl ScreenRecordView {
             pick("暂停录制 · 空格", "Pause · Space")
         };
         let stop_hint = pick("停止录制 · Enter / Esc", "Stop recording · Enter / Esc");
-        let drag_hint = pick(
-            "拖动控制条 · 仅录画面，无声音",
-            "Drag to move · Recording without audio",
-        );
+        let drag_hint = pick("拖动控制条", "Drag to move");
         // The native window owns the sole outer outline and corner mask.
         div()
             .id("screen-record-control")
@@ -488,6 +527,8 @@ impl ScreenRecordView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if stopping {
                                 pick("整理中", "Ending…").to_owned()
+                            } else if self.pending_audio.any() && self.unique_frames == 0 {
+                                pick("准备中", "Starting…").to_owned()
                             } else {
                                 format!(
                                     "{:02}:{:02}",
@@ -501,6 +542,8 @@ impl ScreenRecordView {
                     ),
             )
             .child(div().w(px(1.)).h(px(18.)).flex_none().bg(rgba(0xffffff26)))
+            .child(self.audio_button(AudioSource::System, cx))
+            .child(self.audio_button(AudioSource::Microphone, cx))
             .child(
                 recording_button("pause-screen-record")
                     .hover(|style| style.bg(rgba(0xffffff1f)))
@@ -553,11 +596,7 @@ impl ScreenRecordView {
             return error.clone();
         }
         match self.phase {
-            Phase::Recording => pick(
-                "无声音 · 再按截图快捷键停止",
-                "No audio. Capture shortcut stops.",
-            )
-            .into(),
+            Phase::Recording => pick("再按截图快捷键停止", "Capture shortcut stops.").into(),
             Phase::Paused => pick("暂停期间不计入录制时长", "Paused time is excluded").into(),
             Phase::Stopping => pick("正在整理录屏…", "Finishing recording…").into(),
             Phase::Ready => {
@@ -577,16 +616,18 @@ impl ScreenRecordView {
                     .into();
                 }
                 match self.format {
-                    ExportFormat::Mp4 => {
-                        pick("原始分辨率 · 无声音", "Original resolution · No audio").into()
-                    }
+                    ExportFormat::Mp4 => self.audio_hint().into(),
                     ExportFormat::Gif => {
                         let (w, h) = self.gif_preset.target_dimensions(
                             self.dimensions.0,
                             self.dimensions.1,
                             self.scale_factor,
                         );
-                        format!("{w} × {h} · {} fps", self.gif_preset.max_fps())
+                        format!(
+                            "{w} × {h} · {} fps · {}",
+                            self.gif_preset.max_fps(),
+                            pick("无声音", "No audio")
+                        )
                     }
                 }
             }
@@ -624,6 +665,8 @@ fn format_duration(ms: u64) -> String {
     format!("{mins:02}:{secs:02}.{tenths}")
 }
 
+mod audio;
+pub(crate) use audio::audio_shortcut;
 mod panel;
 use panel::recording_button;
 pub(crate) use panel::selection_hint;
@@ -732,13 +775,13 @@ mod tests {
         // keys wait for acknowledgement, then Space can resume normally.
         cx.simulate_keystrokes("space");
         view.update(cx, |view, cx| {
-            view.progress(50, 1, ScreenRecordStatus::Recording, cx);
+            view.progress(50, 1, ScreenRecordStatus::Recording, Default::default(), cx);
             assert_eq!(view.phase, Phase::Paused);
         });
         cx.simulate_keystrokes("space");
         assert_eq!(actions.borrow().as_slice(), [ScreenRecordAction::Pause]);
         view.update(cx, |view, cx| {
-            view.progress(50, 1, ScreenRecordStatus::Paused, cx);
+            view.progress(50, 1, ScreenRecordStatus::Paused, Default::default(), cx);
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let resume = cx.debug_bounds("pause-screen-record").unwrap();
@@ -754,13 +797,13 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(actions.borrow().last(), Some(&ScreenRecordAction::Stop));
         view.update(cx, |view, cx| {
-            view.progress(50, 1, ScreenRecordStatus::Paused, cx);
+            view.progress(50, 1, ScreenRecordStatus::Paused, Default::default(), cx);
             assert_eq!(view.phase, Phase::Stopping);
         });
 
         // Worker delivers Stopped -> panel shows Export MP4 / GIF controls.
         view.update(cx, |view, cx| {
-            view.stopped(2500, 40, None, cx);
+            view.stopped(2500, 40, None, Default::default(), cx);
         });
         cx.simulate_resize(size(
             px(SCREEN_RECORD_REVIEW_WIDTH),
@@ -900,7 +943,9 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.simulate_keystrokes("escape");
         assert_eq!(actions.borrow().as_slice(), [ScreenRecordAction::Stop]);
-        view.update(cx, |view, cx| view.stopped(500, 8, None, cx));
+        view.update(cx, |view, cx| {
+            view.stopped(500, 8, None, Default::default(), cx)
+        });
         cx.simulate_keystrokes("escape");
         view.update(cx, |view, _| assert!(view.confirm_discard));
         // Enter chooses the safe action instead of discarding or exporting.

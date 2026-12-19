@@ -123,7 +123,13 @@ fn long_capture_key_routes_selection_and_reset_restores_normal_mode(cx: &mut gpu
         }
     )));
     view.update(cx, |view, cx| {
-        view.reset(8, view.capture.clone(), Locale::English, cx)
+        view.reset(
+            8,
+            view.capture.clone(),
+            Locale::English,
+            AudioSources::default(),
+            cx,
+        )
     });
     view.read_with(cx, |view, _| {
         assert_eq!(view.mode, CaptureMode::Normal);
@@ -577,4 +583,54 @@ fn image_contours_can_refine_the_frontmost_window() {
         ),
         Some(contour)
     );
+}
+
+#[gpui::test]
+fn audio_controls_do_not_start_a_drag_and_follow_the_record_selection(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::*;
+    cx.update(gpui_kit::component::init);
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let recorded = actions.clone();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let view = mask_fixture(vec![], recorded, window, cx);
+        view.focus(window, cx);
+        view
+    });
+    cx.simulate_resize(size(px(400.), px(400.)));
+    view.update(cx, |view, cx| {
+        view.armed = true;
+        cx.notify();
+    });
+    cx.simulate_keystrokes("r s");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let mic = cx.debug_bounds("select-record-mic").unwrap().center();
+    cx.simulate_mouse_down(mic, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(mic, MouseButton::Left, Default::default());
+    view.read_with(cx, |view, _| {
+        assert!(view.start.is_none());
+        assert!(view.audio.system && view.audio.microphone);
+    });
+    cx.simulate_mouse_down(
+        point(px(40.), px(40.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.simulate_mouse_up(
+        point(px(140.), px(140.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    assert!(actions.borrow().iter().any(|a| matches!(
+        a,
+        MaskAction::Choose {
+            mode: CaptureMode::Record,
+            audio: AudioSources {
+                system: true,
+                microphone: true
+            },
+            ..
+        }
+    )));
 }
