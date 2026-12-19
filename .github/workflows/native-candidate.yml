@@ -87,6 +87,8 @@ jobs:
       - run: cargo test -p xtask -p rotor-updater --locked
       - name: Check search and capture regressions
         run: cargo test -p rotor-searcher -p rotor-canvas -p rotor-screenshot -p rotor-ui --locked
+      - name: Check recording audio inputs and synchronization
+        run: cargo test -p rotor-platform -p rotor-runtime --locked audio
       - run: cargo test -p rotor-common --features production --locked
       - name: Build and stage selected identity
         shell: pwsh
