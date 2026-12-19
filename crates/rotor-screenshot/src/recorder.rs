@@ -5,8 +5,12 @@
 //! recording length. Once stopped, the same immutable [`RecordedClip`] can be
 //! exported as H.264 `.mp4`, animated `.gif`, or both.
 
+mod audio;
+pub use audio::{AudioMix, RecordingTimeline, FULL_VOLUME};
+use audio::{Mixer, Track};
 use gif::{DisposalMethod, Encoder as GifEncoder, Frame as GifFrame, Repeat};
 use image::RgbaImage;
+use rotor_common::recording::AudioPair;
 use rotor_platform::video::{Mp4Config, Mp4Writer};
 use std::{
     fs::File,
@@ -128,6 +132,9 @@ pub struct RecordingSpool {
     fps: u32,
     scale_factor: f32,
     writer: BufWriter<NamedTempFile>,
+    audio: AudioPair<Track>,
+    // Remaining writable bytes above the reserve, refreshed per video frame.
+    audio_budget: u64,
     entries: Vec<SpoolEntry>,
     prev_bgra: Vec<u8>,
     spool_bytes: u64,
@@ -158,6 +165,8 @@ impl RecordingSpool {
             } else {
                 1.
             },
+            audio: AudioPair::default(),
+            audio_budget: 0,
             writer: BufWriter::with_capacity(256 * 1024, file),
             entries: Vec::new(),
             prev_bgra: Vec::new(),
@@ -176,7 +185,7 @@ impl RecordingSpool {
     }
 
     pub fn spool_bytes(&self) -> u64 {
-        self.spool_bytes
+        self.spool_bytes + self.audio.system.bytes + self.audio.microphone.bytes
     }
 
     pub fn duration_ms(&self) -> u64 {
@@ -235,6 +244,7 @@ impl RecordingSpool {
         if available <= DISK_RESERVE_BYTES.saturating_add(patch_bytes) {
             return self.low_disk_space();
         }
+        self.audio_budget = available - DISK_RESERVE_BYTES - patch_bytes;
         if let Some((x, y, w, h)) = dirty {
             let file_offset = self.spool_bytes;
             let stride = self.width as usize * 4;
@@ -298,6 +308,7 @@ impl RecordingSpool {
             captured_frames: self.captured_frames,
             spool_bytes: self.spool_bytes,
             entries: self.entries,
+            audio: self.audio,
             file,
         })
     }
@@ -314,6 +325,7 @@ pub struct RecordedClip {
     spool_bytes: u64,
     entries: Vec<SpoolEntry>,
     file: NamedTempFile,
+    audio: AudioPair<Track>,
 }
 
 impl RecordedClip {
@@ -346,7 +358,7 @@ impl RecordedClip {
     }
 
     pub fn spool_bytes(&self) -> u64 {
-        self.spool_bytes
+        self.spool_bytes + self.audio.system.bytes + self.audio.microphone.bytes
     }
 
     fn replay(
@@ -399,7 +411,19 @@ pub fn export_mp4(
     cancelled: impl Fn() -> bool,
     mut on_progress: impl FnMut(ExportProgress),
 ) -> Result<(), String> {
-    let mut writer = Mp4Writer::create(
+    export_mp4_with_mix(clip, output, FULL_VOLUME, cancelled, &mut on_progress)
+}
+
+pub fn export_mp4_with_mix(
+    clip: &RecordedClip,
+    output: &Path,
+    volume: AudioMix,
+    cancelled: impl Fn() -> bool,
+    mut on_progress: impl FnMut(ExportProgress),
+) -> Result<(), String> {
+    let mut mixer =
+        Mixer::new(clip, volume).map_err(|e| format!("Cannot open recorded audio: {e}"))?;
+    let mut writer = Mp4Writer::create_with_audio(
         output,
         Mp4Config {
             width: clip.width(),
@@ -407,9 +431,20 @@ pub fn export_mp4(
             fps: clip.fps(),
             bitrate: None,
         },
+        mixer.is_some(),
     )?;
     clip.replay(&cancelled, |index, total, pts_ms, duration_ms, bgra| {
+        if let Some(mixer) = &mut mixer {
+            mixer.feed(&mut writer, Some(pts_ms), &cancelled)?;
+        }
         writer.write_frame(bgra, pts_ms, duration_ms)?;
+        if index + 1 == total {
+            if let Some(mixer) = &mut mixer {
+                mixer.feed(&mut writer, Some(clip.duration_ms), &cancelled)?;
+                writer.end_video()?;
+                mixer.feed(&mut writer, None, &cancelled)?;
+            }
+        }
         on_progress(ExportProgress {
             completed: index + 1,
             total,
