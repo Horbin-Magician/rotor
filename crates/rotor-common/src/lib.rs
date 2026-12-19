@@ -2,6 +2,7 @@ pub mod ai_provider;
 pub mod config;
 pub mod i18n;
 pub mod persistence;
+pub mod recording;
 pub mod resources;
 pub mod settings;
 pub mod startup_flags;

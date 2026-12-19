@@ -34,6 +34,8 @@ static DEFAULT_CONFIG: LazyLock<Config> = LazyLock::new(|| {
     let mut config = Config::from([
         (keys::LANGUAGE.into(), "0".into()),
         (keys::THEME.into(), "0".into()),
+        (keys::RECORD_SYSTEM_AUDIO.into(), "false".into()),
+        (keys::RECORD_MICROPHONE.into(), "false".into()),
         (keys::SAVE_PATH.into(), "".into()),
         ("if_auto_change_save_path".into(), "true".into()),
         ("if_ask_save_path".into(), "true".into()),

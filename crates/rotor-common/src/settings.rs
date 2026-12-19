@@ -10,6 +10,8 @@ pub mod keys {
     pub const LANGUAGE: &str = "language";
     pub const THEME: &str = "theme";
     pub const ZOOM_DELTA: &str = "zoom_delta";
+    pub const RECORD_SYSTEM_AUDIO: &str = "record_system_audio";
+    pub const RECORD_MICROPHONE: &str = "record_microphone";
     pub const SAVE_PATH: &str = "save_path";
     pub const TRANSLATOR_ENGINE: &str = "translator_engine";
     pub const TRANSLATOR_TARGET_LANG: &str = "translator_target_lang";
