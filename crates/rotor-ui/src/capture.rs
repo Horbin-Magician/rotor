@@ -309,9 +309,16 @@ impl MaskView {
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
     }
-    pub fn set_error(&mut self, error: String, cx: &mut Context<Self>) {
-        self.error = Some(error);
-        cx.notify();
+    pub fn defer_error(view: WeakEntity<Self>, session: u64, error: String, cx: &mut App) {
+        // Choose can fail synchronously while finish still holds the mask's update lease.
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |mask, cx| {
+                if mask.active && mask.session == session {
+                    mask.error = Some(error);
+                    cx.notify();
+                }
+            });
+        });
     }
     pub fn set_cursor(
         &mut self,

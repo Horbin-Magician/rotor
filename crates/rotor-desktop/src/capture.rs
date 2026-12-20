@@ -718,7 +718,7 @@ fn report_mask_error(session: u64, monitor: u32, error: String, cx: &mut App) {
             }
         });
     if let Some(view) = view {
-        let _ = view.update(cx, |view, cx| view.set_error(error.clone(), cx));
+        rotor_ui::MaskView::defer_error(view, session, error.clone(), cx);
     }
     report(error, cx);
 }

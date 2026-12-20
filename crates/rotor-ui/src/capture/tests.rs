@@ -39,6 +39,46 @@ fn mask_fixture(
 }
 
 #[gpui::test]
+fn selection_errors_wait_for_mouse_up_and_stay_in_their_session(cx: &mut gpui::TestAppContext) {
+    use super::*;
+    cx.update(gpui_kit::component::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut mask = mask_fixture(vec![], Default::default(), window, cx);
+        let weak = cx.entity().downgrade();
+        mask.callback = Rc::new(move |action, _, cx| {
+            if let MaskAction::Choose { session, .. } = action {
+                MaskView::defer_error(weak.clone(), session, "too small".into(), cx);
+            }
+        });
+        mask
+    });
+    cx.simulate_resize(size(px(400.), px(400.)));
+    view.update(cx, |mask, cx| {
+        mask.armed = true;
+        mask.mode = CaptureMode::Record;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_mouse_down(
+        point(px(80.), px(80.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.simulate_mouse_up(
+        point(px(88.), px(88.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    view.update(cx, |mask, cx| {
+        assert_eq!(mask.error.as_deref(), Some("too small"));
+        assert!(mask.start.is_none());
+        MaskView::defer_error(cx.entity().downgrade(), mask.session, "stale".into(), cx);
+        mask.reset(8, mask.capture.clone(), mask.locale, mask.audio, cx);
+    });
+    view.read_with(cx, |mask, _| assert!(mask.error.is_none()));
+}
+
+#[gpui::test]
 fn mode_shortcuts_keep_stationary_pointer_and_selection(cx: &mut gpui::TestAppContext) {
     use super::*;
     cx.update(gpui_kit::component::init);
