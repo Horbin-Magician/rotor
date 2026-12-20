@@ -1,4 +1,9 @@
-use gpui_kit::{prelude::*, *};
+use crate::visual::{ButtonTone, button, key_hint, segment, segments};
+use gpui_kit::{
+    component::{ActiveTheme, ThemeColor},
+    prelude::*,
+    *,
+};
 use rotor_common::Locale;
 use rotor_runtime::LongCaptureStatus;
 use std::{rc::Rc, sync::Arc};
@@ -6,15 +11,6 @@ use std::{rc::Rc, sync::Arc};
 pub const LONG_CAPTURE_PANEL_WIDTH: f32 = 280.;
 pub const LONG_CAPTURE_PANEL_HEIGHT: f32 = 420.;
 
-// Matches the floating pin toolbar so capture controls read as one family.
-const BACKGROUND: u32 = 0x141c25;
-const WELL: u32 = 0x0b1118;
-const LINE: u32 = 0x2a3644;
-const TEXT: u32 = 0xe4edf5;
-const MUTED: u32 = 0x93a4b5;
-const ACCENT: u32 = 0x4ba3e3;
-const SUCCESS: u32 = 0x6fd6a3;
-const WARNING: u32 = 0xffc36b;
 const LOCATOR: (f32, f32) = (44., 26.);
 
 #[derive(Clone, Copy)]
@@ -138,20 +134,20 @@ impl LongCaptureView {
     fn warning(&self) -> bool {
         self.review || self.status.is_issue()
     }
-    fn badge(&self) -> (&'static str, u32) {
+    fn badge(&self, colors: &ThemeColor) -> (&'static str, Hsla) {
         let pick = |zh, en| self.locale.pick(zh, en);
         if self.busy {
-            (pick("正在完成", "Finishing"), ACCENT)
+            (pick("正在完成", "Finishing"), colors.primary)
         } else if self.review {
-            (pick("已暂停", "Paused"), WARNING)
+            (pick("已暂停", "Paused"), colors.warning)
         } else if self.status.is_issue() {
-            (pick("需要调整", "Needs attention"), WARNING)
+            (pick("需要调整", "Needs attention"), colors.warning)
         } else if self.status == LongCaptureStatus::ScrolledBack {
-            (pick("已回滚", "Scrolled back"), ACCENT)
+            (pick("已回滚", "Scrolled back"), colors.primary)
         } else if self.frames <= 1 {
-            (pick("等待滚动", "Waiting"), ACCENT)
+            (pick("等待滚动", "Waiting"), colors.primary)
         } else {
-            (pick("正在采集", "Capturing"), SUCCESS)
+            (pick("正在采集", "Capturing"), colors.success)
         }
     }
     fn hint(&self) -> &'static str {
@@ -218,90 +214,28 @@ fn thousands(value: u32) -> String {
     out
 }
 
-fn key_hint(key: &'static str, color: u32) -> Div {
-    div()
-        .px(px(4.))
-        .rounded(px(3.))
-        .border_1()
-        .border_color(rgba(color << 8 | 0x66))
-        .text_size(px(10.))
-        .text_color(rgba(color << 8 | 0xcc))
-        .child(key)
-}
-
-fn button(id: &'static str, primary: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(6.))
-        .h(px(30.))
-        .px(px(10.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .text_size(px(12.))
-        .when(primary, |button| {
-            button
-                .bg(rgb(0x2f7fc1))
-                .text_color(rgb(0xffffff))
-                .hover(|style| style.bg(rgb(0x3a8fd4)))
-        })
-        .when(!primary, |button| {
-            button
-                .border_1()
-                .border_color(rgb(LINE))
-                .text_color(rgb(TEXT))
-                .hover(|style| style.bg(rgb(0x1e2935)))
-        })
-}
-
 impl Render for LongCaptureView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.locale;
         let pick = move |zh, en| locale.pick(zh, en);
-        let (badge, badge_color) = self.badge();
+        let colors = cx.theme().colors;
+        let (badge, badge_color) = self.badge(&colors);
         let hint_color = if self.warning() {
-            WARNING
+            colors.warning
         } else if self.status == LongCaptureStatus::ScrolledBack {
-            ACCENT
+            colors.primary
         } else {
-            0xc3d0dc
+            colors.muted_foreground
         };
-        let tabs = div()
-            .flex()
-            .flex_none()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(6.))
-            .bg(rgb(WELL))
+        let tabs = segments(&colors)
+            .text_size(px(12.))
             .children([false, true].map(|current| {
-                let selected = self.show_current == current;
-                div()
-                    .id(if current {
-                        "preview-current"
-                    } else {
-                        "preview-stitched"
-                    })
-                    .debug_selector(move || {
-                        if current {
-                            "preview-current".into()
-                        } else {
-                            "preview-stitched".into()
-                        }
-                    })
-                    .flex_1()
-                    .py(px(3.))
-                    .rounded(px(4.))
-                    .text_center()
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .when(selected, |tab| tab.bg(rgb(0x243242)).text_color(rgb(TEXT)))
-                    .when(!selected, |tab| {
-                        tab.text_color(rgb(MUTED))
-                            .hover(|style| style.text_color(rgb(TEXT)))
-                    })
+                let id = if current {
+                    "preview-current"
+                } else {
+                    "preview-stitched"
+                };
+                segment(&colors, id, self.show_current == current, 28.)
                     .child(if current {
                         pick("当前选区", "Current region")
                     } else {
@@ -313,6 +247,7 @@ impl Render for LongCaptureView {
                     }))
             }));
         let card = preview_card(
+            &colors,
             if self.show_current {
                 self.current.clone()
             } else {
@@ -336,9 +271,9 @@ impl Render for LongCaptureView {
                     .w(px(LOCATOR.0))
                     .h(px(LOCATOR.1))
                     .rounded(px(3.))
-                    .bg(rgb(WELL))
+                    .bg(colors.muted)
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(colors.border)
                     .child(
                         div()
                             .absolute()
@@ -348,8 +283,8 @@ impl Render for LongCaptureView {
                             .h(px(height))
                             .rounded(px(1.))
                             .border_1()
-                            .border_color(rgb(ACCENT))
-                            .bg(rgba(ACCENT << 8 | 0x40)),
+                            .border_color(colors.primary)
+                            .bg(colors.primary.opacity(0.25)),
                     )
             }))
             .child(
@@ -370,7 +305,7 @@ impl Render for LongCaptureView {
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_color(colors.muted_foreground)
                             .child(format!(
                                 "{} {} · {} {}",
                                 self.frames,
@@ -380,20 +315,22 @@ impl Render for LongCaptureView {
                             )),
                     ),
             );
-        let cancel = button("cancel-long-capture", false)
+        let cancel = button(&colors, "cancel-long-capture", ButtonTone::Secondary)
             .child(pick("取消", "Cancel"))
-            .when(!self.review, |button| button.child(key_hint("Esc", MUTED)))
+            .when(!self.review, |button| {
+                button.child(key_hint("Esc", colors.muted_foreground))
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 (this.callback)(LongCaptureAction::Cancel, window, cx)
             }));
-        let finish = button("finish-long-capture", true)
+        let finish = button(&colors, "finish-long-capture", ButtonTone::Primary)
             .when(self.busy, |button| button.opacity(0.5).cursor_default())
             .child(if self.review {
                 pick("保留已拼接部分", "Keep captured part")
             } else {
                 pick("完成", "Finish")
             })
-            .child(key_hint("↵", 0xffffff))
+            .child(key_hint("↵", colors.button_primary_foreground))
             .on_click(cx.listener(|this, _, window, cx| this.finish(window, cx)));
         // Review offers three choices; stack them so long labels never clip.
         let actions = if self.review {
@@ -402,43 +339,40 @@ impl Render for LongCaptureView {
                 .flex_col()
                 .flex_none()
                 .gap(px(6.))
-                .child(finish.justify_center())
+                .child(finish)
                 .child(
                     div()
                         .flex()
                         .gap(px(6.))
                         .child(
-                            button("resume-long-capture", false)
+                            button(&colors, "resume-long-capture", ButtonTone::Secondary)
                                 .flex_1()
-                                .justify_center()
                                 .child(pick("继续采集", "Resume"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.resume(window, cx)),
                                 ),
                         )
-                        .child(cancel.flex_1().justify_center()),
+                        .child(cancel.flex_1()),
                 )
         } else {
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .justify_between()
+                .gap(px(8.))
                 .child(cancel)
-                .child(finish)
+                .child(finish.flex_1())
         };
         div()
             .id("long-capture-control")
             .track_focus(&self.focus)
             .size_full()
-            .bg(rgb(BACKGROUND))
-            .border_1()
-            .border_color(rgb(LINE))
-            .text_color(rgb(TEXT))
+            .bg(colors.background)
+            .text_color(colors.foreground)
             .p(px(12.))
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .text_size(px(13.))
             .on_mouse_down(
                 MouseButton::Left,
@@ -452,6 +386,7 @@ impl Render for LongCaptureView {
                     .justify_between()
                     .child(
                         div()
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(pick("长截图", "Long capture")),
                     )
@@ -460,13 +395,9 @@ impl Render for LongCaptureView {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(rgba(badge_color << 8 | 0x22))
-                            .text_size(px(11.))
-                            .text_color(rgb(badge_color))
-                            .child(div().size(px(6.)).rounded_full().bg(rgb(badge_color)))
+                            .text_size(px(12.))
+                            .text_color(badge_color)
+                            .child(div().size(px(6.)).rounded_full().bg(badge_color))
                             .child(badge),
                     ),
             )
@@ -482,7 +413,7 @@ impl Render for LongCaptureView {
                     .overflow_y_scroll()
                     .text_size(px(12.))
                     .line_height(px(18.))
-                    .text_color(rgb(hint_color))
+                    .text_color(hint_color)
                     .child(self.hint()),
             )
             .child(actions)
@@ -507,11 +438,12 @@ impl Render for LongCaptureView {
 // The long image view shows its newest rows at readable width next to a narrow
 // overview of the whole result, so progress stays visible on tall images.
 fn preview_card(
+    colors: &ThemeColor,
     main: Option<Arc<RenderImage>>,
     overview: Option<Arc<RenderImage>>,
     height: f32,
     empty: &'static str,
-) -> impl IntoElement {
+) -> Div {
     let well = || {
         div()
             .h_full()
@@ -519,10 +451,10 @@ fn preview_card(
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .rounded(px(6.))
-            .bg(rgb(WELL))
+            .rounded_md()
+            .bg(colors.muted)
             .border_1()
-            .border_color(rgb(LINE))
+            .border_color(colors.border)
     };
     div()
         .flex()
@@ -541,7 +473,9 @@ fn preview_card(
                 .flex_1()
                 .min_w_0()
                 .when(main.is_none(), |well| {
-                    well.text_size(px(12.)).text_color(rgb(MUTED)).child(empty)
+                    well.text_size(px(12.))
+                        .text_color(colors.muted_foreground)
+                        .child(empty)
                 })
                 .children(
                     main.map(|image| img(image).w_full().h_full().object_fit(ObjectFit::Contain)),
@@ -552,7 +486,10 @@ fn preview_card(
 #[cfg(test)]
 mod tests {
     use super::{Locale, LongCaptureAction, LongCaptureStatus, LongCaptureView, Rc};
-    use gpui_kit::{px, size};
+    use gpui_kit::{
+        component::{ActiveTheme, Theme, ThemeMode},
+        px, size,
+    };
     use std::cell::RefCell;
 
     #[test]
@@ -566,8 +503,11 @@ mod tests {
 
     #[gpui::test]
     fn rejected_tail_requires_a_separate_keep_action(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        cx.update(crate::configure_theme);
         let actions = Rc::new(RefCell::new(Vec::new()));
         let recorded = actions.clone();
+        cx.update(|cx| Theme::change(ThemeMode::Light, None, cx));
         let (view, cx) =
             cx.add_window_view(|window, cx| {
                 let mut view = LongCaptureView::new(
@@ -611,9 +551,12 @@ mod tests {
         view.update(cx, |view, cx| {
             view.progress(2, 700, LongCaptureStatus::ScrolledBack, false, cx)
         });
-        view.read_with(cx, |view, _| {
+        view.read_with(cx, |view, cx| {
             assert!(!view.warning(), "scrolling back is guidance, not an error");
-            assert_eq!(view.badge().0, "Scrolled back");
+            assert_eq!(
+                view.badge(&cx.theme().colors),
+                ("Scrolled back", cx.theme().primary)
+            );
         });
         cx.simulate_keystrokes("enter");
         assert!(matches!(
@@ -659,8 +602,11 @@ mod tests {
 
     #[gpui::test]
     fn resume_returns_to_capturing_and_guides_back_into_overlap(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        cx.update(crate::configure_theme);
         let actions = Rc::new(RefCell::new(Vec::new()));
         let recorded = actions.clone();
+        cx.update(|cx| Theme::change(ThemeMode::Dark, None, cx));
         let (view, cx) = cx.add_window_view(|_, cx| {
             LongCaptureView::new(
                 Locale::English,

@@ -1,6 +1,6 @@
 //! Shared surfaces use semantic colors so every window follows the active theme.
 use gpui_kit::{
-    component::{ActiveTheme, Theme, ThemeConfig},
+    component::{ActiveTheme, Theme, ThemeColor, ThemeConfig},
     prelude::*,
     *,
 };
@@ -134,4 +134,83 @@ pub(crate) fn key_hint(key: &'static str, color: Hsla) -> Div {
         .text_size(px(10.))
         .text_color(color.opacity(0.85))
         .child(key)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ButtonTone {
+    Primary,
+    Danger,
+    Secondary,
+}
+
+pub(crate) fn button(colors: &ThemeColor, id: &'static str, tone: ButtonTone) -> Stateful<Div> {
+    let (background, foreground, hover) = match tone {
+        ButtonTone::Primary => (
+            colors.button_primary,
+            colors.button_primary_foreground,
+            colors.button_primary_hover,
+        ),
+        ButtonTone::Danger => (
+            colors.button_danger,
+            colors.button_danger_foreground,
+            colors.button_danger_hover,
+        ),
+        ButtonTone::Secondary => (colors.background, colors.foreground, colors.list_hover),
+    };
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .h(px(32.))
+        .px(px(10.))
+        .rounded_md()
+        .cursor_pointer()
+        .text_size(px(12.))
+        .bg(background)
+        .text_color(foreground)
+        .hover(move |style| style.bg(hover))
+        .when(matches!(tone, ButtonTone::Secondary), |button| {
+            button.border_1().border_color(colors.border)
+        })
+}
+
+pub(crate) fn segment(
+    colors: &ThemeColor,
+    id: &'static str,
+    selected: bool,
+    height: f32,
+) -> Stateful<Div> {
+    let hover = colors.list_hover;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(px(height))
+        .rounded_sm()
+        .cursor_pointer()
+        .text_color(colors.muted_foreground)
+        .when(selected, |tab| {
+            tab.bg(colors.background)
+                .text_color(colors.primary)
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(!selected, |tab| tab.hover(move |style| style.bg(hover)))
+}
+
+pub(crate) fn segments(colors: &ThemeColor) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .p(px(3.))
+        .gap(px(3.))
+        .rounded_md()
+        .bg(colors.muted)
 }

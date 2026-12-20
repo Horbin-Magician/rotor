@@ -1,4 +1,5 @@
 use super::*;
+use crate::visual::{segment, segments};
 
 pub(crate) fn audio_shortcut(key: &str) -> Option<AudioSource> {
     match key {
@@ -281,11 +282,11 @@ impl ScreenRecordView {
             .text_size(px(11.))
             .child(div().text_color(colors.muted_foreground).child(name))
             .child(
-                panel::segments(&colors)
+                segments(&colors)
                     .w(px(210.))
                     .children(ids.into_iter().enumerate().map(|(i, id)| {
                         let gain = i as u8 * 25;
-                        panel::segment(&colors, id, self.mix[source] == gain, 22.)
+                        segment(&colors, id, self.mix[source] == gain, 22.)
                             .child(format!("{gain}%"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.dialog_open && this.phase == Phase::Ready {
