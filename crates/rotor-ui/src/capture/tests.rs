@@ -39,6 +39,50 @@ fn mask_fixture(
 }
 
 #[gpui::test]
+fn mode_shortcuts_keep_stationary_pointer_and_selection(cx: &mut gpui::TestAppContext) {
+    use super::*;
+    cx.update(gpui_kit::component::init);
+    let rect = ImageRect {
+        x: 40,
+        y: 50,
+        width: 200,
+        height: 150,
+    };
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let view = mask_fixture(vec![(0, rect)], Default::default(), window, cx);
+        view.focus(window, cx);
+        view
+    });
+    cx.simulate_resize(size(px(400.), px(400.)));
+    view.update(cx, |view, _| view.armed = true);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_mouse_move(point(px(80.), px(80.)), None, Default::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let pointer = view.read_with(cx, |view, _| {
+        assert!(view.pointer_inside);
+        assert_eq!(view.selected(), Some(rect));
+        view.point
+    });
+    for (key, mode) in [
+        ("l", CaptureMode::Long),
+        ("r", CaptureMode::Record),
+        ("r", CaptureMode::Normal),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.mode, mode);
+            assert!(view.pointer_inside);
+            assert_eq!(view.point, pointer);
+            assert_eq!(view.selected(), Some(rect));
+        });
+    }
+    cx.simulate_mouse_move(point(px(-1.), px(80.)), None, Default::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    view.read_with(cx, |view, _| assert!(!view.pointer_inside));
+}
+
+#[gpui::test]
 fn long_capture_key_routes_selection_and_reset_restores_normal_mode(cx: &mut gpui::TestAppContext) {
     use super::*;
     cx.update(gpui_kit::component::init);

@@ -29,6 +29,7 @@ pub struct CaptureState {
     started: Option<Instant>,
     desktop_dirty: bool,
     shown: HashSet<u32>,
+    previous_cursor_hide_mode: Option<CursorHideMode>,
     #[cfg(target_os = "windows")]
     cursor_confinement: Option<(u64, u32, rotor_platform::cursor::CursorConfinement)>,
     long: Option<long::LongCapture>,
@@ -72,6 +73,14 @@ fn activate_mask(window: &mut Window) -> Result<(), String> {
     Ok(())
 }
 fn close_masks(current: Option<&mut Window>, cx: &mut App) -> Result<(), String> {
+    if let Some(mode) = cx
+        .global_mut::<ShellState>()
+        .capture
+        .previous_cursor_hide_mode
+        .take()
+    {
+        cx.set_cursor_hide_mode(mode);
+    }
     #[cfg(target_os = "windows")]
     {
         cx.global_mut::<ShellState>().capture.cursor_confinement = None;
@@ -456,6 +465,12 @@ fn open_masks(session: u64, frames: Vec<Arc<PreparedCapture>>, cx: &mut App) -> 
             });
         }).detach();
     }
+    // GPUI hides the cursor before dispatching character keys such as L and R.
+    // The policy is app-wide, so save it once for the entire set of masks.
+    cx.global_mut::<ShellState>()
+        .capture
+        .previous_cursor_hide_mode = Some(cx.cursor_hide_mode());
+    cx.set_cursor_hide_mode(CursorHideMode::Never);
     mark(session, "mask_frames_scheduled", cx);
     Ok(())
 }

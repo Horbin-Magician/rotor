@@ -770,6 +770,8 @@ impl Render for MaskView {
             )
         });
         root.when(self.pointer_inside, |root| root.child(magnifier))
+            // Keyboard shortcuts don't move the pointer off the capture surface.
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             // Native window hover changes also cover leaving without a final
             // mouse move (Windows reports this separately from MouseExitEvent).
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
