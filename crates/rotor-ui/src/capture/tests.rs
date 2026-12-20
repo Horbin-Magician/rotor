@@ -57,6 +57,11 @@ fn long_capture_key_routes_selection_and_reset_restores_normal_mode(cx: &mut gpu
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_keystrokes("ctrl-l");
     view.read_with(cx, |view, _| assert_eq!(view.mode, CaptureMode::Normal));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let hint = cx.debug_bounds("screenshot-selection-hint").unwrap();
+    assert_eq!(hint.left(), px(16.));
+    assert_eq!(hint.bottom(), px(384.));
+    assert!(hint.right() <= px(384.));
     // The former mode-button area now lets selection gestures through.
     cx.simulate_mouse_down(
         point(px(60.), px(365.)),
@@ -74,6 +79,11 @@ fn long_capture_key_routes_selection_and_reset_restores_normal_mode(cx: &mut gpu
     );
     cx.simulate_keystrokes("l");
     view.read_with(cx, |view, _| assert_eq!(view.mode, CaptureMode::Long));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let hint = cx.debug_bounds("long-selection-hint").unwrap();
+    assert_eq!(hint.left(), px(16.));
+    assert_eq!(hint.bottom(), px(384.));
+    assert!(hint.right() <= px(384.));
     cx.simulate_keystrokes("r");
     view.read_with(cx, |view, _| assert_eq!(view.mode, CaptureMode::Record));
     cx.update(|window, cx| window.draw(cx).clear(cx));

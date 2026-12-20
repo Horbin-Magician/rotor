@@ -495,27 +495,65 @@ impl MaskView {
     }
 
     fn selection_hint(&self, cx: &mut Context<Self>) -> Div {
-        let message = match (&self.error, self.mode) {
-            (Some(error), _) => error.as_str(),
-            (_, CaptureMode::Record) => return crate::screen_record::selection_hint(self.locale, self.audio, cx),
-            (_, CaptureMode::Long) => self.locale.pick(
-                "长截图：框选要滚动的内容，避开侧栏和视频 · L 返回普通截图 · R 录屏 · Esc 取消",
-                "Long capture: select the scrolling content, excluding sidebars and video · L normal capture · R record screen · Esc cancel",
+        let colors = cx.theme().colors;
+        let card = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(14.))
+            .py(px(10.))
+            .rounded_md()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.background.opacity(0.96));
+        if let Some(error) = &self.error {
+            return card
+                .text_size(px(13.))
+                .text_color(colors.danger)
+                .child(error.clone());
+        }
+
+        let locale = self.locale;
+        let screenshot = locale.pick("截图", "Screenshot");
+        let long = locale.pick("长截图", "Long capture");
+        let record = locale.pick("录屏", "Record screen");
+        let cancel = ("Esc", locale.pick("取消", "Cancel"));
+        let (selector, shortcuts) = match self.mode {
+            CaptureMode::Normal => (
+                "screenshot-selection-hint",
+                [("L", long), ("R", record), cancel],
             ),
-            (_, CaptureMode::Normal) => self.locale.pick(
-                "L 长截图 · R 录屏 · Esc 取消",
-                "L long capture · R record screen · Esc cancel",
+            CaptureMode::Long => (
+                "long-selection-hint",
+                [("L", screenshot), ("R", record), cancel],
+            ),
+            CaptureMode::Record => (
+                "record-selection-hint",
+                [("R", screenshot), ("L", long), cancel],
             ),
         };
-        div()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .opacity(0.75)
-            .bg(rgb(0x202428))
-            .text_color(rgb(0xffffff))
-            .text_size(px(14.))
-            .child(message.to_owned())
+        card.debug_selector(move || selector.into())
+            .when(self.mode == CaptureMode::Record, |card| {
+                card.child(crate::screen_record::selection_controls(
+                    locale, self.audio, cx,
+                ))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .text_size(px(12.))
+                    .text_color(colors.muted_foreground)
+                    .children(shortcuts.map(|(key, label)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(crate::visual::key_hint(key, colors.foreground))
+                            .child(label)
+                    })),
+            )
     }
 
     fn color(&self) -> String {

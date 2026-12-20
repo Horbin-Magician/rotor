@@ -1,3 +1,4 @@
+use gpui_kit::component::{ActiveTheme, ThemeColor};
 use gpui_kit::{assets::IconName, prelude::*, *};
 use rotor_common::{
     Config, Locale,
@@ -13,16 +14,6 @@ pub const SCREEN_RECORD_PANEL_WIDTH: f32 = 364.;
 pub const SCREEN_RECORD_PANEL_HEIGHT: f32 = 48.;
 pub const SCREEN_RECORD_REVIEW_WIDTH: f32 = 320.;
 pub const SCREEN_RECORD_REVIEW_HEIGHT: f32 = 184.;
-
-const BACKGROUND: u32 = 0x19212c;
-const WELL: u32 = 0x10161f;
-const LINE: u32 = 0x384556;
-const TEXT: u32 = 0xf2f6fc;
-const MUTED: u32 = 0xafbed0;
-const ACCENT: u32 = 0x94ceff;
-const RECORD: u32 = 0xff737b;
-const SUCCESS: u32 = 0x6fd6a3;
-const WARNING: u32 = 0xffc36b;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScreenRecordAction {
@@ -410,20 +401,22 @@ impl ScreenRecordView {
         cx.notify();
     }
 
-    fn badge(&self) -> (&'static str, u32) {
+    fn badge(&self, colors: &ThemeColor) -> (&'static str, Hsla) {
         let pick = |zh, en| self.locale.pick(zh, en);
         match self.phase {
-            Phase::Recording => (pick("录制中", "Recording"), RECORD),
-            Phase::Paused => (pick("已暂停", "Paused"), WARNING),
-            Phase::Stopping => (pick("正在停止", "Stopping"), ACCENT),
-            Phase::Ready if self.confirm_discard => (pick("未保存", "Unsaved"), WARNING),
-            Phase::Ready if self.error.is_some() => (pick("保存失败", "Save failed"), WARNING),
-            Phase::Ready if self.last_export.is_some() => (pick("已保存", "Saved"), SUCCESS),
-            Phase::Ready => (pick("待保存", "Ready"), ACCENT),
-            Phase::Exporting { .. } if self.cancelling_export => {
-                (pick("取消中", "Cancelling"), WARNING)
+            Phase::Recording => (pick("录制中", "Recording"), colors.danger),
+            Phase::Paused => (pick("已暂停", "Paused"), colors.warning),
+            Phase::Stopping => (pick("正在停止", "Stopping"), colors.primary),
+            Phase::Ready if self.confirm_discard => (pick("未保存", "Unsaved"), colors.warning),
+            Phase::Ready if self.error.is_some() => {
+                (pick("保存失败", "Save failed"), colors.danger)
             }
-            Phase::Exporting { .. } => (pick("保存中", "Saving"), ACCENT),
+            Phase::Ready if self.last_export.is_some() => (pick("已保存", "Saved"), colors.success),
+            Phase::Ready => (pick("待保存", "Ready"), colors.primary),
+            Phase::Exporting { .. } if self.cancelling_export => {
+                (pick("取消中", "Cancelling"), colors.warning)
+            }
+            Phase::Exporting { .. } => (pick("保存中", "Saving"), colors.primary),
         }
     }
 
@@ -457,7 +450,8 @@ impl ScreenRecordView {
         let pick = move |zh, en| locale.pick(zh, en);
         let paused = self.phase == Phase::Paused;
         let stopping = self.phase == Phase::Stopping;
-        let (status, color) = self.badge();
+        let colors = cx.theme().colors;
+        let (status, color) = self.badge(&colors);
         let pause_hint = if paused {
             pick("继续录制 · 空格", "Resume · Space")
         } else {
@@ -477,8 +471,8 @@ impl ScreenRecordView {
             .pr(px(7.))
             // Native window blur supplies the frost; the flat translucent tint
             // keeps controls legible without highlights or simulated refraction.
-            .bg(rgba(0x141d29ce))
-            .text_color(rgb(0xf4f7fb))
+            .bg(colors.background.opacity(0.92))
+            .text_color(colors.foreground)
             .text_size(px(12.))
             .on_mouse_down(
                 MouseButton::Left,
@@ -505,7 +499,7 @@ impl ScreenRecordView {
                             (this.callback)(ScreenRecordAction::Move, window, cx);
                         }),
                     )
-                    .child(symbol(IconName::GripVertical, 14., MUTED))
+                    .child(symbol(IconName::GripVertical, 14., colors.muted_foreground))
                     .child(
                         div()
                             .size(px(14.))
@@ -514,8 +508,8 @@ impl ScreenRecordView {
                             .items_center()
                             .justify_center()
                             .rounded_full()
-                            .bg(rgba(color << 8 | 0x30))
-                            .child(div().size(px(8.)).rounded_full().bg(rgb(color))),
+                            .bg(color.opacity(0.18))
+                            .child(div().size(px(8.)).rounded_full().bg(color)),
                     )
                     .child(
                         div()
@@ -523,7 +517,7 @@ impl ScreenRecordView {
                             .debug_selector(|| "screen-record-status".into())
                             .text_size(px(15.))
                             .whitespace_nowrap()
-                            .when(paused, |t| t.text_color(rgb(WARNING)))
+                            .when(paused, |t| t.text_color(colors.warning))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if stopping {
                                 pick("整理中", "Ending…").to_owned()
@@ -541,20 +535,20 @@ impl ScreenRecordView {
                             }),
                     ),
             )
-            .child(div().w(px(1.)).h(px(18.)).flex_none().bg(rgba(0xffffff26)))
+            .child(div().w(px(1.)).h(px(18.)).flex_none().bg(colors.border))
             .child(self.audio_button(AudioSource::System, cx))
             .child(self.audio_button(AudioSource::Microphone, cx))
             .child(
                 recording_button("pause-screen-record")
-                    .hover(|style| style.bg(rgba(0xffffff1f)))
+                    .hover(move |style| style.bg(colors.list_hover))
                     .when(stopping || self.pending_status.is_some(), |b| {
                         b.opacity(0.5).cursor_default()
                     })
-                    .when(paused, |b| b.text_color(rgb(WARNING)))
+                    .when(paused, |b| b.text_color(colors.warning))
                     .child(if paused {
-                        symbol(IconName::Play, 13., WARNING)
+                        symbol(IconName::Play, 13., colors.warning)
                     } else {
-                        symbol(IconName::Pause, 13., TEXT)
+                        symbol(IconName::Pause, 13., colors.foreground)
                     })
                     .child(if paused {
                         pick("继续", "Resume")
@@ -569,10 +563,10 @@ impl ScreenRecordView {
             .child(
                 recording_button("stop-screen-record")
                     .w(px(66.))
-                    .bg(rgba(0xff737b28))
-                    .hover(|style| style.bg(rgba(0xff737b45)))
+                    .bg(colors.danger.opacity(0.12))
+                    .hover(move |style| style.bg(colors.danger.opacity(0.22)))
                     .when(stopping, |b| b.opacity(0.5).cursor_default())
-                    .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(RECORD)))
+                    .child(div().size(px(9.)).rounded(px(2.)).bg(colors.danger))
                     .child(pick("停止", "Stop"))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(stop_hint).build(window, cx)
@@ -666,17 +660,16 @@ fn format_duration(ms: u64) -> String {
 }
 
 mod audio;
-pub(crate) use audio::audio_shortcut;
+pub(crate) use audio::{audio_shortcut, selection_controls};
 mod panel;
 use panel::recording_button;
-pub(crate) use panel::selection_hint;
 
-fn symbol(icon: IconName, size: f32, color: u32) -> impl IntoElement {
+fn symbol(icon: IconName, size: f32, color: Hsla) -> impl IntoElement {
     svg()
         .path(icon.path())
         .size(px(size))
         .flex_none()
-        .text_color(rgb(color))
+        .text_color(color)
 }
 
 #[cfg(test)]
@@ -688,7 +681,11 @@ mod tests {
         format_duration,
     };
     use super::{Phase, ScreenRecordStatus};
-    use gpui_kit::{MouseButton, px, size};
+    use gpui_kit::{
+        MouseButton,
+        component::{ActiveTheme, Theme, ThemeMode},
+        px, size,
+    };
     use std::cell::RefCell;
 
     #[test]
@@ -720,6 +717,11 @@ mod tests {
         settings.insert("save_path".into(), "/tmp".into());
         settings.insert("if_ask_save_path".into(), "false".into());
 
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            crate::configure_theme(cx);
+            Theme::change(ThemeMode::Light, None, cx);
+        });
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = ScreenRecordView::new(
                 Locale::English,
@@ -743,7 +745,10 @@ mod tests {
             px(SCREEN_RECORD_PANEL_WIDTH),
             px(SCREEN_RECORD_PANEL_HEIGHT),
         ));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            Theme::change(ThemeMode::Dark, Some(window), cx);
+            window.draw(cx).clear(cx);
+        });
 
         for selector in [
             "pause-screen-record",
@@ -913,7 +918,10 @@ mod tests {
                 Err("Disk full".into()),
                 cx,
             );
-            assert_eq!(view.badge().0, "Save failed");
+            assert_eq!(
+                view.badge(&cx.theme().colors),
+                ("Save failed", cx.theme().danger)
+            );
             assert_eq!(view.hint(), "Disk full");
             assert!(view.last_export.is_some());
         });
@@ -925,6 +933,7 @@ mod tests {
         let mut settings = Config::new();
         settings.insert("save_path".into(), "/tmp".into());
         settings.insert("if_ask_save_path".into(), "false".into());
+        cx.update(gpui_kit::component::init);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let view = ScreenRecordView::new(
                 Locale::Chinese,

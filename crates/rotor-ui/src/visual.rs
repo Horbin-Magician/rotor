@@ -124,3 +124,14 @@ pub(crate) fn caption(value: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child(value.into())
 }
+
+pub(crate) fn key_hint(key: &'static str, color: Hsla) -> Div {
+    div()
+        .px(px(4.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(color.opacity(0.4))
+        .text_size(px(10.))
+        .text_color(color.opacity(0.85))
+        .child(key)
+}

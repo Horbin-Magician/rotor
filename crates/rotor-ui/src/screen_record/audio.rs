@@ -24,11 +24,12 @@ fn icon(source: AudioSource, on: bool) -> IconName {
     }
 }
 
-pub(super) fn selection_controls(
+pub(crate) fn selection_controls(
     locale: Locale,
     sources: AudioSources,
     cx: &mut Context<crate::MaskView>,
 ) -> Div {
+    let colors = cx.theme().colors;
     div()
         .flex()
         .flex_wrap()
@@ -40,7 +41,11 @@ pub(super) fn selection_controls(
                 AudioSource::System => "select-record-system",
                 AudioSource::Microphone => "select-record-mic",
             };
-            let color = if on { ACCENT } else { MUTED };
+            let color = if on {
+                colors.primary
+            } else {
+                colors.muted_foreground
+            };
             div()
                 .id(id)
                 .debug_selector(move || id.into())
@@ -48,13 +53,17 @@ pub(super) fn selection_controls(
                 .items_center()
                 .gap(px(5.))
                 .rounded(px(6.))
-                .bg(rgb(if on { 0x29445e } else { WELL }))
-                .text_color(rgb(color))
+                .bg(if on {
+                    colors.primary.opacity(0.12)
+                } else {
+                    colors.muted
+                })
+                .text_color(color)
                 .text_size(px(12.))
                 .px(px(8.))
                 .h(px(28.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(LINE)))
+                .hover(move |s| s.bg(colors.primary.opacity(if on { 0.2 } else { 0.08 })))
                 .child(symbol(icon(source, on), 14., color))
                 .child(name)
                 .child(if on {
@@ -62,7 +71,7 @@ pub(super) fn selection_controls(
                 } else {
                     locale.pick("关", "Off")
                 })
-                .child(panel::key_hint(key, color))
+                .child(crate::visual::key_hint(key, color))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -164,6 +173,7 @@ impl ScreenRecordView {
         source: AudioSource,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let colors = cx.theme().colors;
         let locale = self.locale;
         let (name, key) = label(source, locale);
         let id = match source {
@@ -174,11 +184,11 @@ impl ScreenRecordView {
         let pending = self.pending_audio[source];
         let failed = self.audio_errors[source].is_some();
         let color = if failed || pending {
-            WARNING
+            colors.warning
         } else if enabled {
-            ACCENT
+            colors.primary
         } else {
-            MUTED
+            colors.muted_foreground
         };
         let hint = if let Some(error) = &self.audio_errors[source] {
             format!(
@@ -206,9 +216,9 @@ impl ScreenRecordView {
         recording_button(id)
             .w(px(36.))
             .relative()
-            .when(enabled, |b| b.bg(rgba(0x94ceff22)))
-            .when(failed, |b| b.bg(rgba(0xffc36b26)))
-            .hover(|s| s.bg(rgba(0xffffff28)))
+            .when(enabled, |b| b.bg(colors.primary.opacity(0.12)))
+            .when(failed, |b| b.bg(colors.warning.opacity(0.12)))
+            .hover(move |s| s.bg(color.opacity(0.2)))
             .when(!self.is_active_recording(), |b| {
                 b.opacity(0.5).cursor_default()
             })
@@ -220,7 +230,7 @@ impl ScreenRecordView {
                         .top_0()
                         .right(px(2.))
                         .text_size(px(11.))
-                        .text_color(rgb(WARNING))
+                        .text_color(colors.warning)
                         .child(if failed { "!" } else { "…" }),
                 )
             })
@@ -233,13 +243,13 @@ impl ScreenRecordView {
                         .w(px(24.))
                         .h(px(2.))
                         .rounded_full()
-                        .bg(rgb(LINE))
+                        .bg(colors.border)
                         .child(
                             div()
                                 .h_full()
                                 .w(relative(level))
                                 .rounded_full()
-                                .bg(rgb(SUCCESS)),
+                                .bg(colors.success),
                         ),
                 )
             })
@@ -250,6 +260,7 @@ impl ScreenRecordView {
     }
 
     pub(super) fn gain_row(&self, source: AudioSource, cx: &mut Context<Self>) -> Div {
+        let colors = cx.theme().colors;
         let (name, _) = label(source, self.locale);
         let ids = match source {
             AudioSource::System => [
@@ -268,13 +279,13 @@ impl ScreenRecordView {
             .justify_between()
             .h(px(28.))
             .text_size(px(11.))
-            .child(div().text_color(rgb(MUTED)).child(name))
+            .child(div().text_color(colors.muted_foreground).child(name))
             .child(
-                panel::segments()
+                panel::segments(&colors)
                     .w(px(210.))
                     .children(ids.into_iter().enumerate().map(|(i, id)| {
                         let gain = i as u8 * 25;
-                        panel::segment(id, self.mix[source] == gain, 22.)
+                        panel::segment(&colors, id, self.mix[source] == gain, 22.)
                             .child(format!("{gain}%"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.dialog_open && this.phase == Phase::Ready {
@@ -303,6 +314,7 @@ mod tests {
     ) {
         let actions = Rc::new(RefCell::new(Vec::new()));
         let recorded = actions.clone();
+        cx.update(gpui_kit::component::init);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let view = ScreenRecordView::new(
                 Locale::English,

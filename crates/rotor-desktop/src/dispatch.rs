@@ -159,6 +159,7 @@ pub(crate) fn handle_event(event: RuntimeEvent, cx: &mut App) {
         }
         if theme_changed {
             apply_theme(config, cx);
+            cx.refresh_windows();
         }
         if language_changed || theme_changed {
             let state = cx.global_mut::<ShellState>();

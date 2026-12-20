@@ -152,8 +152,12 @@ pub(crate) fn apply_theme(config: &Config, cx: &mut App) {
 }
 
 /// Windows that follow the system re-sync when the OS appearance changes.
-pub(crate) fn follows_system_theme(cx: &App) -> bool {
-    cx.global::<ShellState>().config.theme() == rotor_common::Theme::System
+pub(crate) fn observe_theme(window: &mut Window) -> Subscription {
+    window.observe_window_appearance(|window, cx| {
+        if cx.global::<ShellState>().config.theme() == rotor_common::Theme::System {
+            Theme::sync_system_appearance(Some(window), cx);
+        }
+    })
 }
 
 pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
@@ -191,11 +195,7 @@ pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
-        let appearance = window.observe_window_appearance(|window, cx| {
-            if follows_system_theme(cx) {
-                Theme::sync_system_appearance(Some(window), cx);
-            }
-        });
+        let appearance = observe_theme(window);
         let view = cx.new(|cx| {
             rotor_ui::SettingsView::new(config.as_ref().clone(), services, window, cx)
                 .with_development_shortcuts(development_shortcuts)
@@ -281,11 +281,7 @@ pub(crate) fn show_translator(cx: &mut App) -> Result<(), String> {
     cx.open_window(
         placement::utility_options(size(px(392.), px(420.)), cx),
         |window, cx| {
-            let appearance = window.observe_window_appearance(|window, cx| {
-                if follows_system_theme(cx) {
-                    Theme::sync_system_appearance(Some(window), cx);
-                }
-            });
+            let appearance = observe_theme(window);
             let view = cx.new(|cx| rotor_ui::TranslatorView::new(services, window, cx));
             cx.global_mut::<ShellState>().register(
                 WindowRole::Translator,
@@ -323,11 +319,7 @@ pub(crate) fn show_search(cx: &mut App) -> Result<(), String> {
             {
                 log::warn!("Failed to configure search panel level: {error}");
             }
-            let appearance = window.observe_window_appearance(|window, cx| {
-                if follows_system_theme(cx) {
-                    Theme::sync_system_appearance(Some(window), cx);
-                }
-            });
+            let appearance = observe_theme(window);
             let view = cx.new(|cx| rotor_ui::SearchView::new(services, window, cx));
             cx.global_mut::<ShellState>().register(
                 WindowRole::Search,

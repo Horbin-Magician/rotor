@@ -175,7 +175,7 @@ pub(super) fn begin(
                     WindowSlot {
                         window: Window::window_handle(window),
                         view: WindowView::ScreenRecord(view.downgrade()),
-                        _appearance: None,
+                        _appearance: Some(crate::shell::observe_theme(window)),
                     },
                 );
                 cx.new(|cx| {

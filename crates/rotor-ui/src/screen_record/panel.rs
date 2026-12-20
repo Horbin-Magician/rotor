@@ -1,71 +1,5 @@
 use super::*;
-
-pub(super) fn key_hint(key: &'static str, color: u32) -> Div {
-    div()
-        .px(px(4.))
-        .rounded(px(3.))
-        .border_1()
-        .border_color(rgba(color << 8 | 0x66))
-        .text_size(px(10.))
-        .text_color(rgba(color << 8 | 0xcc))
-        .child(key)
-}
-
-pub(crate) fn selection_hint(
-    locale: Locale,
-    sources: AudioSources,
-    cx: &mut Context<crate::MaskView>,
-) -> Div {
-    let shortcuts = [
-        ("R", locale.pick("截图", "Screenshot")),
-        ("L", locale.pick("长截图", "Long capture")),
-        ("Esc", locale.pick("取消", "Cancel")),
-    ];
-    div()
-        .debug_selector(|| "record-selection-hint".into())
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .px(px(14.))
-        .py(px(10.))
-        .rounded(px(10.))
-        .bg(rgba(BACKGROUND << 8 | 0xf2))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(TEXT))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(8.))
-                        .rounded_full()
-                        .bg(rgb(RECORD)),
-                )
-                .child(locale.pick("框选区域开始录屏", "Select an area to record")),
-        )
-        .child(audio::selection_controls(locale, sources, cx))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(12.))
-                .pl(px(16.))
-                .text_size(px(12.))
-                .text_color(rgb(MUTED))
-                .children(shortcuts.map(|(key, label)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(key_hint(key, TEXT))
-                        .child(label)
-                })),
-        )
-}
+use crate::visual::key_hint;
 
 #[derive(Clone, Copy)]
 enum ButtonTone {
@@ -74,7 +8,20 @@ enum ButtonTone {
     Secondary,
 }
 
-fn button(id: &'static str, tone: ButtonTone) -> Stateful<Div> {
+fn button(colors: &ThemeColor, id: &'static str, tone: ButtonTone) -> Stateful<Div> {
+    let (background, foreground, hover) = match tone {
+        ButtonTone::Primary => (
+            colors.button_primary,
+            colors.button_primary_foreground,
+            colors.button_primary_hover,
+        ),
+        ButtonTone::Danger => (
+            colors.button_danger,
+            colors.button_danger_foreground,
+            colors.button_danger_hover,
+        ),
+        ButtonTone::Secondary => (colors.background, colors.foreground, colors.list_hover),
+    };
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -85,27 +32,14 @@ fn button(id: &'static str, tone: ButtonTone) -> Stateful<Div> {
         .gap(px(5.))
         .h(px(32.))
         .px(px(10.))
-        .rounded(px(8.))
+        .rounded_md()
         .cursor_pointer()
         .text_size(px(12.))
-        .when(matches!(tone, ButtonTone::Primary), |button| {
-            button
-                .bg(rgb(ACCENT))
-                .text_color(rgb(WELL))
-                .hover(|style| style.bg(rgb(0xb1ddff)))
-        })
-        .when(matches!(tone, ButtonTone::Danger), |button| {
-            button
-                .bg(rgb(0xc84343))
-                .text_color(rgb(0xffffff))
-                .hover(|style| style.bg(rgb(0xdc5252)))
-        })
+        .bg(background)
+        .text_color(foreground)
+        .hover(move |style| style.bg(hover))
         .when(matches!(tone, ButtonTone::Secondary), |button| {
-            button
-                .border_1()
-                .border_color(rgb(LINE))
-                .text_color(rgb(TEXT))
-                .hover(|style| style.bg(rgb(LINE)))
+            button.border_1().border_color(colors.border)
         })
 }
 
@@ -120,11 +54,17 @@ pub(super) fn recording_button(id: &'static str) -> Stateful<Div> {
         .gap(px(4.))
         .w(px(76.))
         .h(px(32.))
-        .rounded(px(8.))
+        .rounded_md()
         .cursor_pointer()
 }
 
-pub(super) fn segment(id: &'static str, selected: bool, height: f32) -> Stateful<Div> {
+pub(super) fn segment(
+    colors: &ThemeColor,
+    id: &'static str,
+    selected: bool,
+    height: f32,
+) -> Stateful<Div> {
+    let hover = colors.list_hover;
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -134,27 +74,25 @@ pub(super) fn segment(id: &'static str, selected: bool, height: f32) -> Stateful
         .justify_center()
         .gap(px(6.))
         .h(px(height))
-        .rounded(px(6.))
+        .rounded_sm()
         .cursor_pointer()
-        .text_color(rgb(MUTED))
+        .text_color(colors.muted_foreground)
         .when(selected, |tab| {
-            tab.bg(rgb(0x29445e))
-                .text_color(rgb(ACCENT))
+            tab.bg(colors.background)
+                .text_color(colors.primary)
                 .font_weight(FontWeight::SEMIBOLD)
         })
-        .when(!selected, |tab| {
-            tab.hover(|style| style.bg(rgb(BACKGROUND)).text_color(rgb(TEXT)))
-        })
+        .when(!selected, |tab| tab.hover(move |style| style.bg(hover)))
 }
 
-pub(super) fn segments() -> Div {
+pub(super) fn segments(colors: &ThemeColor) -> Div {
     div()
         .flex()
         .flex_none()
         .p(px(3.))
         .gap(px(3.))
-        .rounded(px(9.))
-        .bg(rgb(WELL))
+        .rounded_md()
+        .bg(colors.muted)
 }
 
 impl Render for ScreenRecordView {
@@ -167,16 +105,18 @@ impl Render for ScreenRecordView {
         }
         let locale = self.locale;
         let pick = move |zh, en| locale.pick(zh, en);
-        let (badge, badge_color) = self.badge();
-        let hint_color = if self.error.is_some()
-            || (self.format == ExportFormat::Mp4
-                && (self.audio_errors.system.is_some() || self.audio_errors.microphone.is_some()))
+        let colors = cx.theme().colors;
+        let (badge, badge_color) = self.badge(&colors);
+        let hint_color = if self.error.is_some() {
+            colors.danger
+        } else if (self.format == ExportFormat::Mp4
+            && (self.audio_errors.system.is_some() || self.audio_errors.microphone.is_some()))
             || self.confirm_discard
             || (self.limit.is_some() && self.last_export.is_none())
         {
-            WARNING
+            colors.warning
         } else {
-            0xc3d0dc
+            colors.muted_foreground
         };
 
         // A small still frame is useful context, but an absent preview must
@@ -194,7 +134,7 @@ impl Render for ScreenRecordView {
                     .flex_none()
                     .rounded(px(4.))
                     .overflow_hidden()
-                    .bg(rgb(WELL))
+                    .bg(colors.muted)
                     .child(img(image).size_full().object_fit(ObjectFit::Contain))
             }))
             .child(
@@ -214,7 +154,7 @@ impl Render for ScreenRecordView {
                         div()
                             .text_size(px(11.))
                             .line_height(px(15.))
-                            .text_color(rgb(MUTED))
+                            .text_color(colors.muted_foreground)
                             .child(format!("{} × {}", self.dimensions.0, self.dimensions.1)),
                     ),
             );
@@ -230,17 +170,17 @@ impl Render for ScreenRecordView {
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_color(colors.muted_foreground)
                             .child(pick("GIF 画质", "GIF quality")),
                     )
-                    .child(segments().w(px(166.)).text_size(px(12.)).children(
+                    .child(segments(&colors).w(px(166.)).text_size(px(12.)).children(
                         [GifPreset::Standard, GifPreset::High].map(|preset| {
                             let selected = self.gif_preset == preset;
                             let id = match preset {
                                 GifPreset::Standard => "gif-preset-standard",
                                 GifPreset::High => "gif-preset-high",
                             };
-                            segment(id, selected, 22.)
+                            segment(&colors, id, selected, 22.)
                                 .child(match preset {
                                     GifPreset::Standard => pick("标准", "Standard"),
                                     GifPreset::High => pick("高清", "High"),
@@ -254,7 +194,7 @@ impl Render for ScreenRecordView {
                                 }))
                         }),
                     ));
-                let formats = segments().text_size(px(12.)).children(
+                let formats = segments(&colors).text_size(px(12.)).children(
                     [ExportFormat::Mp4, ExportFormat::Gif].map(|format| {
                         let selected = self.format == format;
                         let id = match format {
@@ -267,8 +207,16 @@ impl Render for ScreenRecordView {
                                 (IconName::Image, pick("GIF 动图", "GIF animation"))
                             }
                         };
-                        segment(id, selected, 28.)
-                            .child(symbol(icon, 15., if selected { ACCENT } else { MUTED }))
+                        segment(&colors, id, selected, 28.)
+                            .child(symbol(
+                                icon,
+                                15.,
+                                if selected {
+                                    colors.primary
+                                } else {
+                                    colors.muted_foreground
+                                },
+                            ))
                             .child(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.dialog_open && !this.confirm_discard {
@@ -308,13 +256,13 @@ impl Render for ScreenRecordView {
                     .debug_selector(|| "export-progress".into())
                     .rounded_full()
                     .overflow_hidden()
-                    .bg(rgb(WELL))
+                    .bg(colors.muted)
                     .child(
                         div()
                             .debug_selector(|| "export-progress-fill".into())
                             .h_full()
                             .w(relative(pct))
-                            .bg(rgb(ACCENT)),
+                            .bg(colors.progress_bar),
                     );
                 Some(bar.into_any_element())
             }
@@ -330,7 +278,7 @@ impl Render for ScreenRecordView {
                 .flex_none()
                 .gap(px(6.))
                 .child(
-                    button("keep-screen-record", ButtonTone::Primary)
+                    button(&colors, "keep-screen-record", ButtonTone::Primary)
                         .flex_1()
                         .child(pick("返回保存", "Back to save"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -339,7 +287,7 @@ impl Render for ScreenRecordView {
                         })),
                 )
                 .child(
-                    button("discard-screen-record", ButtonTone::Danger)
+                    button(&colors, "discard-screen-record", ButtonTone::Danger)
                         .child(pick("丢弃", "Discard"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             (this.callback)(ScreenRecordAction::Close, window, cx);
@@ -349,6 +297,7 @@ impl Render for ScreenRecordView {
             Phase::Ready => {
                 let disabled = self.dialog_open;
                 let save = button(
+                    &colors,
                     "save-screen-record",
                     if self.last_export.is_some() {
                         ButtonTone::Secondary
@@ -369,9 +318,9 @@ impl Render for ScreenRecordView {
                     b.child(key_hint(
                         "↵",
                         if self.last_export.is_some() {
-                            MUTED
+                            colors.muted_foreground
                         } else {
-                            WELL
+                            colors.button_primary_foreground
                         },
                     ))
                 })
@@ -379,7 +328,7 @@ impl Render for ScreenRecordView {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.request_export(this.format, window, cx);
                 }));
-                let close = button("close-screen-record", ButtonTone::Secondary)
+                let close = button(&colors, "close-screen-record", ButtonTone::Secondary)
                     .child(pick("关闭", "Close"))
                     .when(disabled, |b| b.opacity(0.5).cursor_default())
                     .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx)));
@@ -395,11 +344,11 @@ impl Render for ScreenRecordView {
                 .flex()
                 .flex_none()
                 .child(
-                    button("cancel-export-record", ButtonTone::Secondary)
+                    button(&colors, "cancel-export-record", ButtonTone::Secondary)
                         .flex_1()
                         .when(self.cancelling_export, |b| b.opacity(0.5).cursor_default())
                         .child(pick("取消保存", "Cancel save"))
-                        .child(key_hint("Esc", MUTED))
+                        .child(key_hint("Esc", colors.muted_foreground))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.cancel_export(window, cx);
                         })),
@@ -412,8 +361,8 @@ impl Render for ScreenRecordView {
             .id("screen-record-control")
             .track_focus(&self.focus)
             .size_full()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
+            .bg(colors.background)
+            .text_color(colors.foreground)
             .p(px(12.))
             .flex()
             .flex_col()
@@ -445,9 +394,9 @@ impl Render for ScreenRecordView {
                             .items_center()
                             .gap(px(6.))
                             .text_size(px(12.))
-                            .text_color(rgb(badge_color))
-                            .when(badge_color == SUCCESS, |b| {
-                                b.child(symbol(IconName::Check, 15., SUCCESS))
+                            .text_color(badge_color)
+                            .when(badge_color == colors.success, |b| {
+                                b.child(symbol(IconName::Check, 15., colors.success))
                             })
                             .child(badge),
                     ),
@@ -476,7 +425,7 @@ impl Render for ScreenRecordView {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(12.))
-                                .text_color(rgb(TEXT))
+                                .text_color(colors.foreground)
                                 .child(filename)
                                 .tooltip(move |window, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new(full_path.clone())
@@ -484,7 +433,7 @@ impl Render for ScreenRecordView {
                                 }),
                         )
                         .child(
-                            button("open-exported-record", ButtonTone::Primary)
+                            button(&colors, "open-exported-record", ButtonTone::Primary)
                                 .child(pick("打开", "Open"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     (this.callback)(
@@ -495,8 +444,8 @@ impl Render for ScreenRecordView {
                                 })),
                         )
                         .child(
-                            button("reveal-exported-record", ButtonTone::Secondary)
-                                .child(symbol(IconName::FolderOpen, 15., TEXT))
+                            button(&colors, "reveal-exported-record", ButtonTone::Secondary)
+                                .child(symbol(IconName::FolderOpen, 15., colors.foreground))
                                 .child(pick("显示文件", "Reveal"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     (this.callback)(
@@ -518,7 +467,7 @@ impl Render for ScreenRecordView {
                     .overflow_y_scroll()
                     .text_size(px(12.))
                     .line_height(px(17.))
-                    .text_color(rgb(hint_color))
+                    .text_color(hint_color)
                     .child(self.hint()),
             )
             .child(actions)

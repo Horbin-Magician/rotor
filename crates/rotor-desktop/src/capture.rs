@@ -183,7 +183,7 @@ fn create_mask_window(
                     WindowSlot {
                         window: Window::window_handle(window),
                         view: WindowView::Mask(view.downgrade()),
-                        _appearance: None,
+                        _appearance: Some(crate::shell::observe_theme(window)),
                     },
                 );
                 cx.new(|cx| Root::new(view, window, cx))
