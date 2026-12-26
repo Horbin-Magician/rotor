@@ -28,6 +28,8 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    #[cfg(target_os = "macos")]
+    RefreshTrayIcon,
     ShowSettings,
     ShowTranslator,
     ShowSearch,
@@ -44,13 +46,15 @@ pub enum Command {
         session: u64,
     },
 }
-const CONTROLS: [(u8, Command); 6] = [
+const CONTROLS: &[(u8, Command)] = &[
     (1, Command::Quit),
     (2, Command::Capture),
     (4, Command::ShowSearch),
     (8, Command::ShowTranslator),
     (16, Command::SelectText),
     (32, Command::ShowSettings),
+    #[cfg(target_os = "macos")]
+    (64, Command::RefreshTrayIcon),
 ];
 
 #[derive(Clone)]
@@ -90,7 +94,7 @@ impl CommandBus {
     pub fn take(&self) -> Option<Command> {
         let pending = self.pending.swap(0, Ordering::AcqRel);
         let mut chosen = None;
-        for (bit, command) in CONTROLS {
+        for &(bit, command) in CONTROLS {
             if pending & bit == 0 {
                 continue;
             }
@@ -176,7 +180,32 @@ struct Pending {
     transaction: ShortcutTransaction,
     bindings: Vec<ShortcutBinding>,
 }
+#[cfg(target_os = "macos")]
+fn tint_tray_icon(image: &mut image::RgbaImage, dark: bool) {
+    let color = if dark { 255 } else { 0 };
+    for pixel in image.pixels_mut() {
+        pixel.0[..3].fill(color);
+    }
+}
+
+fn tray_icon() -> Result<tray_icon::Icon, String> {
+    let image = image::load_from_memory(include_bytes!("../../../assets/icons/32x32.png"))
+        .map_err(|error| error.to_string())?
+        .into_rgba8();
+    // Template images follow the menu bar background, which can differ from the system theme.
+    #[cfg(target_os = "macos")]
+    let image = {
+        let mut image = image;
+        tint_tray_icon(&mut image, rotor_platform::desktop::system_dark());
+        image
+    };
+    let (width, height) = image.dimensions();
+    tray_icon::Icon::from_rgba(image.into_raw(), width, height).map_err(|error| error.to_string())
+}
+
 pub struct SystemServices {
+    #[cfg(target_os = "macos")]
+    _appearance: rotor_platform::desktop::AppearanceObserver,
     tray: TrayIcon,
     backend: NativeBackend,
     registered: Vec<HotKey>,
@@ -198,18 +227,16 @@ impl SystemServices {
         development: bool,
         recording: Arc<shortcuts::ShortcutRecording>,
     ) -> Result<Self, String> {
-        let image = image::load_from_memory(include_bytes!("../../../assets/icons/32x32.png"))
-            .map_err(|error| error.to_string())?
-            .into_rgba8();
-        let (width, height) = image.dimensions();
-        let icon = tray_icon::Icon::from_rgba(image.into_raw(), width, height)
-            .map_err(|error| error.to_string())?;
-        let builder = TrayIconBuilder::new().with_tooltip(rotor_common::native_app::PRODUCT_NAME);
-        // Let macOS render the alpha mask in the menu bar's native monochrome color.
         #[cfg(target_os = "macos")]
-        let builder = builder.with_icon_templated(icon);
-        #[cfg(target_os = "windows")]
-        let builder = builder.with_icon(icon);
+        let appearance = {
+            let commands = commands.clone();
+            rotor_platform::desktop::AppearanceObserver::new(move || {
+                commands.request(Command::RefreshTrayIcon)
+            })
+        };
+        let builder = TrayIconBuilder::new()
+            .with_tooltip(rotor_common::native_app::PRODUCT_NAME)
+            .with_icon(tray_icon()?);
         let tray = builder.build().map_err(|error| error.to_string())?;
         #[cfg(target_os = "windows")]
         let tray = TrayIcon::new(tray);
@@ -293,6 +320,8 @@ impl SystemServices {
             });
         }));
         let mut system = Self {
+            #[cfg(target_os = "macos")]
+            _appearance: appearance,
             tray,
             backend,
             registered,
@@ -461,6 +490,13 @@ impl SystemServices {
             .unwrap_or_else(|error| error.into_inner());
         active.retain_registered(&self.registered);
     }
+    #[cfg(target_os = "macos")]
+    pub fn refresh_tray_icon(&self) -> Result<(), String> {
+        self.tray
+            .set_icon(Some(tray_icon()?))
+            .map_err(|error| error.to_string())
+    }
+
     pub fn update_menu(
         &mut self,
         commands: CommandBus,
@@ -583,5 +619,16 @@ mod tests {
         bus.request(second);
         assert_eq!(bus.take(), Some(first));
         assert_eq!(bus.take(), Some(second));
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tray_icon_follows_system_theme_and_preserves_alpha() {
+        let mut image = image::RgbaImage::from_raw(2, 1, vec![4, 5, 6, 0, 9, 8, 7, 127]).unwrap();
+        for (dark, color) in [(false, 0), (true, 255), (false, 0)] {
+            tint_tray_icon(&mut image, dark);
+            for (pixel, alpha) in image.pixels().zip([0, 127]) {
+                assert_eq!(pixel.0, [color, color, color, alpha]);
+            }
+        }
     }
 }

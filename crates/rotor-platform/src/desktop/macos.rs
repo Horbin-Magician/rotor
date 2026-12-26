@@ -1,3 +1,9 @@
+use objc2::{
+    rc::Retained,
+    runtime::{NSObjectProtocol, ProtocolObject},
+};
+use objc2_foundation::{ns_string, NSDistributedNotificationCenter, NSUserDefaults};
+
 use objc2_app_kit::{NSAlert, NSAlertStyle, NSApplication, NSApplicationActivationPolicy, NSImage};
 use objc2_foundation::{MainThreadMarker, NSData, NSString};
 
@@ -44,5 +50,37 @@ pub(super) fn show_startup_error(message: &str) {
         alert.setInformativeText(&NSString::from_str(message));
         alert.setAlertStyle(NSAlertStyle::Critical);
         alert.runModal();
+    }
+}
+
+pub fn system_dark() -> bool {
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(ns_string!("AppleInterfaceStyle"))
+        .is_some_and(|style| style.isEqualToString(ns_string!("Dark")))
+}
+
+pub struct AppearanceObserver(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl AppearanceObserver {
+    pub fn new(changed: impl Fn() + Send + Sync + 'static) -> Self {
+        let block = block2::RcBlock::new(move |_| changed());
+        // SAFETY: the center copies the block, which owns a thread-safe callback.
+        let token = unsafe {
+            NSDistributedNotificationCenter::defaultCenter()
+                .addObserverForName_object_queue_usingBlock(
+                    Some(ns_string!("AppleInterfaceThemeChangedNotification")),
+                    None,
+                    None,
+                    &block,
+                )
+        };
+        Self(token)
+    }
+}
+
+impl Drop for AppearanceObserver {
+    fn drop(&mut self) {
+        // SAFETY: this token belongs to the same notification center.
+        unsafe { NSDistributedNotificationCenter::defaultCenter().removeObserver(self.0.as_ref()) };
     }
 }

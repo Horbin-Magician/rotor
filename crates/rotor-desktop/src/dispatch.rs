@@ -212,6 +212,13 @@ pub(crate) fn dispatch_command(command: Command, cx: &mut App) {
     if quit_in_progress(cx) && !matches!(command, Command::Quit) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    if command == Command::RefreshTrayIcon {
+        if let Err(error) = cx.global::<ShellState>().system.refresh_tray_icon() {
+            log::warn!("Could not refresh tray icon: {error}");
+        }
+        return;
+    }
     let started = match command {
         Command::Shortcut { press, .. } => press.at,
         _ => std::time::Instant::now(),
@@ -330,6 +337,8 @@ pub(crate) fn dispatch_command(command: Command, cx: &mut App) {
                 capture::report(error, cx);
             }
         }
+        #[cfg(target_os = "macos")]
+        Command::RefreshTrayIcon => unreachable!(),
         Command::Shortcut { .. } | Command::RecordedShortcut { .. } => {
             unreachable!("shortcut was resolved before dispatch")
         }
