@@ -1,5 +1,9 @@
 use super::*;
-use gpui_kit::component::{Sizable, text::TextView};
+use gpui_kit::component::{
+    Sizable,
+    progress::Progress,
+    text::{TextView, TextViewStyle},
+};
 use rotor_runtime::UpdatePhase;
 
 // Render the modal in its own entity so it can observe settings without borrowing
@@ -10,11 +14,9 @@ struct UpdateDialog {
 }
 
 impl Render for UpdateDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settings
-            .update(cx, |settings, cx| {
-                settings.update_dialog_content(window, cx)
-            })
+            .update(cx, |settings, cx| settings.update_dialog_content(cx))
             .unwrap_or_else(|_| div())
     }
 }
@@ -61,15 +63,22 @@ impl SettingsView {
         .into()
     }
 
+    fn download_percent(&self) -> Option<f64> {
+        self.update
+            .total
+            .filter(|total| *total > 0)
+            .map(|total| self.update.downloaded.min(total) as f64 / total as f64 * 100.)
+    }
+
     fn download_label(&self) -> String {
-        if let Some(total) = self.update.total.filter(|total| *total > 0) {
-            if self.update.downloaded >= total {
+        if let Some(percent) = self.download_percent() {
+            if percent >= 100. {
                 return self.t("正在校验更新…", "Verifying update…").into();
             }
             return format!(
                 "{} {:.0}%",
                 self.t("正在下载", "Downloading"),
-                self.update.downloaded as f64 / total as f64 * 100.
+                percent.round().min(99.)
             );
         }
         format!(
@@ -158,14 +167,17 @@ impl SettingsView {
         let settings = settings.downgrade();
         window.open_dialog(cx, move |dialog, window, _| {
             let settings = settings.clone();
+            let viewport = window.viewport_size();
+            let height = (viewport.height - px(64.)).min(px(480.));
             dialog
                 .title(title)
-                .w((window.viewport_size().width - px(48.)).min(px(620.)))
-                .margin_top(px(32.))
+                .h(height)
+                .w((viewport.width - px(48.)).min(px(560.)))
+                .margin_top((viewport.height - height) / 2.)
                 .overlay_closable(false)
                 .content({
                     let content = content.clone();
-                    move |body, _, _| body.child(content.clone())
+                    move |body, _, _| body.min_h_0().child(content.clone())
                 })
                 .on_close(move |_, _, cx| {
                     let _ = settings.update(cx, |settings, cx| {
@@ -177,7 +189,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn update_dialog_content(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn update_dialog_content(&self, cx: &mut Context<Self>) -> Div {
         let Some(release) = &self.update.release else {
             return div();
         };
@@ -187,44 +199,72 @@ impl SettingsView {
         } else {
             release.notes.clone()
         };
-        let body = div()
+        let notes_style = TextViewStyle::default()
+            .paragraph_gap(rems(0.6))
+            .heading_font_size(|level, _| px(if level == 1 { 16. } else { 14. }));
+        div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
             .gap_3()
-            .min_w_0()
             .child(
                 div()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!(
-                        "Rotor {} → {}",
-                        env!("CARGO_PKG_VERSION"),
-                        release.version
-                    )),
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(format!("Rotor {}", release.version)),
+                    )
+                    .child(
+                        appearance::caption(
+                            format!(
+                                "{} {}",
+                                self.t("当前版本", "Current version"),
+                                env!("CARGO_PKG_VERSION")
+                            ),
+                            cx,
+                        )
+                        .flex_shrink_0(),
+                    ),
             )
+            // Only the notes can shrink. Keep the controls outside the scroll viewport.
             .child(
                 div()
                     .id("update-release-notes")
                     .debug_selector(|| "update-release-notes".into())
-                    .h(window.viewport_size().height - px(180.))
-                    .min_w_0()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
+                    .flex_1()
+                    .min_h_0()
+                    .rounded_lg()
+                    .bg(cx.theme().muted)
                     .overflow_hidden()
                     .child(
-                        div().size_full().p_3().overflow_y_scrollbar().child(
-                            TextView::markdown("update-notes-markdown", notes)
-                                .selectable(true)
-                                .scrollable(false),
+                        div().size_full().overflow_y_scrollbar().child(
+                            div().p_3().text_size(px(13.)).child(
+                                TextView::markdown("update-notes-markdown", notes)
+                                    .style(notes_style)
+                                    .selectable(true)
+                                    .scrollable(false),
+                            ),
                         ),
                     ),
-            );
-        body.child(self.update_dialog_actions(cx))
+            )
+            .child(self.update_dialog_actions(cx))
     }
 
     fn update_dialog_actions(&self, cx: &mut Context<Self>) -> Div {
-        let mut status = div().flex_1().min_w_0();
+        let stack_actions = self.update.phase == UpdatePhase::Ready && self.update.path.is_some();
+        let mut status = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .when(!stack_actions, |status| status.flex_1());
         if self.update.phase != UpdatePhase::Available {
             status = status.child(
                 appearance::caption(self.update_label(), cx)
@@ -233,6 +273,19 @@ impl SettingsView {
                     .when(self.update.error_code().is_some(), |status| {
                         status.text_color(cx.theme().danger)
                     }),
+            );
+        }
+        if self.update.phase == UpdatePhase::Downloading {
+            let percent = self.download_percent();
+            status = status.child(
+                div().debug_selector(|| "update-progress".into()).child(
+                    Progress::new("update-download-progress")
+                        .small()
+                        .color(cx.theme().primary)
+                        .accessibility_label(self.t("下载进度", "Download progress"))
+                        .loading(percent.is_none())
+                        .value(percent.unwrap_or_default() as f32),
+                ),
             );
         }
         let mut actions = div()
@@ -245,7 +298,8 @@ impl SettingsView {
         if self.update.path.is_some() {
             actions = actions.child(
                 appearance::button("show-update-folder")
-                    .label(self.t("打开下载目录", "Open download folder"))
+                    .ghost()
+                    .label(self.t("打开目录", "Show folder"))
                     .disabled(self.controls_locked())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(parent) =
@@ -270,7 +324,7 @@ impl SettingsView {
             actions = actions.child(
                 appearance::button("install-update")
                     .primary()
-                    .label(self.t("退出并安装更新", "Quit and install update"))
+                    .label(self.t("退出并安装更新", "Quit and install"))
                     .disabled(
                         self.controls_locked()
                             || self.autosave.has_pending()
@@ -308,8 +362,9 @@ impl SettingsView {
         div()
             .debug_selector(|| "update-actions".into())
             .flex()
-            .items_center()
-            .gap_3()
+            .flex_shrink_0()
+            .when(stack_actions, |footer| footer.flex_col().gap_2())
+            .when(!stack_actions, |footer| footer.items_center().gap_3())
             .child(status)
             .child(actions)
     }
@@ -340,6 +395,7 @@ mod tests {
                     Root::new(view, window, cx)
                 });
                 let view = settings.unwrap();
+                cx.simulate_resize(gpui::size(px(500.), px(400.)));
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 let initial_row = cx.debug_bounds("update-row").unwrap();
                 for phase in [UpdatePhase::Checking, UpdatePhase::Current, UpdatePhase::Failed] {
@@ -373,14 +429,23 @@ mod tests {
                 });
                 assert!(cx.debug_bounds("dialog-layer").is_some());
                 let notes_bounds = cx.debug_bounds("update-release-notes").unwrap();
-                let available_height = cx.update(|window, _| window.viewport_size().height - px(180.));
-                assert!(notes_bounds.size.height <= available_height, "{notes_bounds:?}");
+                assert!(notes_bounds.size.height > px(100.), "{notes_bounds:?}");
                 assert_eq!(cx.debug_bounds("update-row").unwrap(), initial_row);
-                for phase in [UpdatePhase::Downloading, UpdatePhase::Failed, UpdatePhase::Ready, UpdatePhase::Installing] {
+                for (phase, total) in [
+                    (UpdatePhase::Downloading, None),
+                    (UpdatePhase::Downloading, Some(0)),
+                    (UpdatePhase::Downloading, Some(100)),
+                    (UpdatePhase::Downloading, Some(50)),
+                    (UpdatePhase::Failed, Some(100)),
+                    (UpdatePhase::Ready, Some(50)),
+                    (UpdatePhase::Installing, Some(50)),
+                ] {
                     snapshot.revision += 1;
                     snapshot.phase = phase;
+                    snapshot.path = matches!(phase, UpdatePhase::Ready | UpdatePhase::Installing)
+                        .then(|| "synthetic/update.zip".into());
                     snapshot.downloaded = 50;
-                    snapshot.total = Some(100);
+                    snapshot.total = total;
                     snapshot.error = match phase {
                         UpdatePhase::Failed => Some(rotor_runtime::UpdateError::Download(rotor_updater::DownloadError::Failed("Synthetic download error\n".repeat(100)))),
                         UpdatePhase::Ready => Some(rotor_runtime::UpdateError::Install(rotor_updater::InstallError::IdentityMismatch)),
@@ -392,13 +457,31 @@ mod tests {
                         assert!(window.has_active_dialog(cx));
                     });
                     assert_eq!(cx.debug_bounds("update-row").unwrap(), initial_row);
-                    assert!(cx.debug_bounds("update-release-notes").is_some());
+                    let notes = cx.debug_bounds("update-release-notes").unwrap();
+                    let dialog = cx.debug_bounds("dialog-0").unwrap();
+                    let actions = cx.debug_bounds("update-actions").unwrap();
+                    assert!(actions.bottom() <= dialog.bottom() - px(16.), "{phase:?} {actions:?} {dialog:?}");
+                    assert!(actions.size.height >= px(30.), "{phase:?} {actions:?}");
+                    assert!(notes.size.height > px(100.) && notes.bottom() < actions.top(), "{notes:?} {actions:?}");
+                    let progress = cx.debug_bounds("update-progress");
+                    assert_eq!(progress.is_some(), phase == UpdatePhase::Downloading);
+                    if let Some(bar) = progress {
+                        assert!(bar.size.width > px(100.) && bar.size.height >= px(6.), "{bar:?}");
+                        assert!(bar.bottom() <= actions.bottom());
+                    }
                     let status = cx.debug_bounds("update-status").unwrap();
                     assert!(status.size.height <= px(24.), "{status:?}");
                     view.read_with(cx, |view, _| {
                         let label = view.update_label();
                         assert!(!label.contains('\n'));
                         assert!(!label.contains("Synthetic"));
+                        if phase == UpdatePhase::Downloading {
+                            match total {
+                                Some(100) => assert!(label.contains("50%")),
+                                Some(50) => assert_eq!(label, view.t("正在校验更新…", "Verifying update…")),
+                                _ => assert!(label.contains("MiB")),
+                            }
+                        }
                         if phase == UpdatePhase::Ready {
                             assert!(label.contains("E-UPD-004"));
                         }

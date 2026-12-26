@@ -200,7 +200,11 @@ fn tray_icon() -> Result<tray_icon::Icon, String> {
         image
     };
     let (width, height) = image.dimensions();
-    tray_icon::Icon::from_rgba(image.into_raw(), width, height).map_err(|error| error.to_string())
+    // macOS uses pixels per point for menu bar icons. Windows ignores the scale.
+    const MENU_BAR_ICON_SIZE_PT: f64 = 20.0;
+    let scale = f64::from(height) / MENU_BAR_ICON_SIZE_PT;
+    tray_icon::Icon::from_rgba_with_scale(image.into_raw(), width, height, scale)
+        .map_err(|error| error.to_string())
 }
 
 pub struct SystemServices {
