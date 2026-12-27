@@ -1,3 +1,4 @@
+mod bundle_names;
 use super::{SearchCursor, SearchPage};
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeSet, HashMap};
@@ -11,7 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::search_match::{prepare_search_name, SearchAlias, SearchQuery};
 use super::{cache, read_string, read_u16, read_u32, read_u8, SearchResultItem};
-use rotor_platform::file_util;
 
 type DirId = u32;
 
@@ -269,7 +269,7 @@ impl FileMap {
 
     pub fn insert(&mut self, file_name: String, path: String) {
         let parent_id = self.dir_tree.intern_path(Path::new(&path));
-        let aliases = self.app_aliases(&file_name, &path);
+        let aliases = bundle_names::aliases(&file_name, Path::new(&path));
         self.insert_with_aliases(file_name, parent_id, aliases);
     }
 
@@ -288,23 +288,6 @@ impl FileMap {
             aliases: (!aliases.is_empty()).then(|| aliases.into_boxed_slice()),
             search_aliases: prepared.aliases,
         });
-    }
-
-    fn app_aliases(&self, file_name: &str, path: &str) -> Vec<String> {
-        if !file_name.ends_with(".app") {
-            return Vec::new();
-        }
-
-        let app_path = Path::new(path).join(file_name);
-        let Ok(trans_names) = file_util::get_app_trans_names(&app_path) else {
-            return Vec::new();
-        };
-
-        trans_names
-            .values()
-            .filter(|name| !file_name.contains(name.as_str()))
-            .cloned()
-            .collect()
     }
 
     fn insert_simple(&mut self, file: FileView) {

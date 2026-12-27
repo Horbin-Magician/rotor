@@ -7,8 +7,8 @@ pub mod default_volume;
 mod release_tests;
 mod search_match;
 
-use std::fs::Metadata;
 use std::io::{self, Read};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 #[cfg(target_os = "windows")]
@@ -66,12 +66,20 @@ pub struct VolumeIndexStatus {
     pub index_file_modified_at: Option<u64>,
 }
 
-pub fn metadata_modified_at(metadata: &Metadata) -> Option<u64> {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis() as u64)
+impl VolumeIndexStatus {
+    fn new(drive: &str, cache: &Path, populated: bool, count: usize) -> Self {
+        let metadata = cache.metadata().ok();
+        Self {
+            name: drive.into(),
+            indexed: populated || metadata.is_some(),
+            index_item_count: (count > 0).then_some(count),
+            index_file_size_bytes: metadata.as_ref().map_or(0, |file| file.len()),
+            index_file_modified_at: metadata
+                .and_then(|file| file.modified().ok())
+                .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64),
+        }
+    }
 }
 
 pub(super) fn read_u16(reader: &mut impl Read) -> io::Result<u16> {

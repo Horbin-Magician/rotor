@@ -370,7 +370,7 @@ impl SettingsView {
                             this.update.path.as_ref().and_then(|path| path.parent())
                             && let Err(error) = this
                                 .services
-                                .open_file(parent.to_string_lossy().into_owned(), false)
+                                .open_file(parent.to_string_lossy().into_owned())
                         {
                             this.update_action_error("E-UPD-005", &error);
                             cx.notify();

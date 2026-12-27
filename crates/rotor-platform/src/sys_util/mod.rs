@@ -10,44 +10,18 @@ use macos as native;
 #[cfg(target_os = "windows")]
 use windows as native;
 
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MemoryUsage {
-    /// Private working set on Windows; total resident memory on macOS.
-    pub resident_bytes: u64,
-}
+pub use native::{
+    get_all_window_rect, get_cursor_position, get_permission_statuses, resident_bytes, search_roots,
+};
 
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PermissionStatus {
-    pub key: String,
-    pub name: String,
-    pub granted: Option<bool>,
-    pub detail: String,
-}
-
-// Check whether the disk represented by a drive letter is in ntfs format
-#[cfg(target_os = "windows")]
-pub fn is_ntfs(vol: char) -> bool {
-    native::is_ntfs(vol)
-}
-
+/// Visible windows of other processes in front-to-back order.
+/// Values are (x, y, z, width, height). Larger z is closer to the front.
 pub type WindowRect = (i32, i32, i32, u32, u32);
 
-/// Visible top-level windows of other processes, front to back, as
-/// `(x, y, z, width, height)`. Larger `z` is closer to the front.
-pub fn get_all_window_rect() -> Result<Vec<WindowRect>, Box<dyn std::error::Error>> {
-    native::get_all_window_rect()
-}
-
-pub fn get_cursor_position() -> Result<(i32, i32), Box<dyn std::error::Error>> {
-    native::get_cursor_position()
-}
-
-pub fn get_memory_usage() -> Result<MemoryUsage, Box<dyn std::error::Error>> {
-    native::get_memory_usage()
-}
-
-pub fn get_permission_statuses() -> Vec<PermissionStatus> {
-    native::get_permission_statuses()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Administrator,
+    Accessibility,
+    ScreenCapture,
+    FileSearch,
 }

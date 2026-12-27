@@ -66,8 +66,7 @@ impl Services {
                     platform: std::env::consts::OS,
                     architecture: std::env::consts::ARCH,
                     data_directory,
-                    resident_bytes: rotor_platform::sys_util::get_memory_usage()
-                        .map(|memory| memory.resident_bytes)
+                    resident_bytes: rotor_platform::sys_util::resident_bytes()
                         .map_err(|error| error.to_string()),
                     permissions: rotor_platform::sys_util::get_permission_statuses(),
                     autostart: rotor_platform::startup::enabled(&executable, &args),

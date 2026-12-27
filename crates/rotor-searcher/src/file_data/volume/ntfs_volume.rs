@@ -1,11 +1,11 @@
 use super::super::excluded_dirs::ExcludedDirs;
 use super::cache::check_cancel;
 use super::ntfs_file_map::FileMap;
-use super::{cache, metadata_modified_at, usn, SearchCursor, SearchPage, VolumeIndexStatus};
+use super::{cache, usn, SearchCursor, SearchPage, VolumeIndexStatus};
 use std::error::Error;
 use std::ffi::CString;
 use std::io;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::atomic::AtomicBool;
 use windows::Win32::{
     Foundation,
     Storage::FileSystem,
@@ -169,19 +169,13 @@ impl Volume {
     }
 
     pub fn index_status(&self) -> VolumeIndexStatus {
-        let metadata = self.cache_path.metadata().ok();
-        let count = if self.file_map.is_empty() {
+        let loaded = self.file_map.len();
+        let count = if loaded == 0 {
             self.saved_item_count
         } else {
-            self.file_map.len()
+            loaded
         };
-        VolumeIndexStatus {
-            name: self.drive.clone(),
-            indexed: !self.file_map.is_empty() || metadata.is_some(),
-            index_item_count: (count > 0).then_some(count),
-            index_file_size_bytes: metadata.as_ref().map_or(0, |metadata| metadata.len()),
-            index_file_modified_at: metadata.as_ref().and_then(metadata_modified_at),
-        }
+        VolumeIndexStatus::new(&self.drive, &self.cache_path, loaded > 0, count)
     }
 
     /// Startup can reuse a verified snapshot; an explicit rebuild still enumerates MFT.
@@ -308,19 +302,19 @@ impl Volume {
 
     pub fn find(
         &mut self,
-        query: String,
+        query: &str,
         cursor: Option<SearchCursor>,
         batch: u8,
-        cancel: Arc<AtomicBool>,
+        cancel: &AtomicBool,
     ) -> Option<SearchPage> {
-        if query.is_empty() || check_cancel(Some(&cancel)).is_err() {
+        if query.is_empty() || check_cancel(Some(cancel)).is_err() {
             return None;
         }
-        if self.file_map.is_empty() && self.update_index_with_cancel(Some(&cancel)).is_err() {
+        if self.file_map.is_empty() && self.update_index_with_cancel(Some(cancel)).is_err() {
             return None;
         }
         self.file_map
-            .search(&query, cursor.as_ref(), batch, &cancel, &self.excluded_dirs)
+            .search(query, cursor.as_ref(), batch, cancel, &self.excluded_dirs)
     }
 
     pub fn update_index_with_cancel(&mut self, cancel: Option<&AtomicBool>) -> io::Result<()> {
@@ -713,7 +707,7 @@ mod tests {
             volume.file_map.insert(1, "fixture-a.txt".into(), 0);
             volume.file_map.insert(2, "fixture-b.txt".into(), 0);
             let page = volume
-                .find("fixture".into(), None, 1, Arc::new(AtomicBool::new(false)))
+                .find("fixture", None, 1, &AtomicBool::new(false))
                 .unwrap();
             assert_eq!(page.items.len(), 1);
             assert_eq!(page.items[0].file_name, "fixture-b.txt");

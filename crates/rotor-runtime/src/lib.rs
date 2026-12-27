@@ -7,6 +7,7 @@ pub mod shortcuts;
 mod updates;
 pub use pins::{PinEvent, PinExportTarget, RestoredPins};
 pub use quick::QuickAction;
+pub use rotor_platform::sys_util::Permission;
 pub use rotor_screenshot::img_util::TextResult as OcrTextResult;
 pub use rotor_screenshot::img_util::{
     ocr_cache_loaded, CapturePixels, PixelFormat, PixelView, OCR_MODEL_FILES,
@@ -19,16 +20,15 @@ pub use rotor_screenshot::recorder::{
 };
 pub use rotor_screenshot::session::NativeSession;
 pub use rotor_screenshot::{pin_store::StoredPin, shotter_record::ShotterConfig};
-pub use rotor_searcher::file_data::SearchIndexStatus;
 pub use rotor_searcher::{
-    file_data::SearchResultItem, SearchBatch, SearchIconBatch, SearchOutcome,
+    IndexState, QueryId, SearchBatch, SearchHighlights, SearchIconBatch, SearchIndexStatus,
+    SearchOutcome, SearchResultItem,
 };
-pub use rotor_searcher::{IndexState, QueryId, SearchHighlights};
 pub use rotor_translator::engine::{TranslateResult, TranslateStreamEvent};
 pub use services::{
     CaptureBundle, CapturedMonitor, ChatMessage, LongCaptureControl, LongCaptureEvent,
     LongCaptureStatus, OperationId, Overview, RuntimeEvent, ScreenRecordControl, ScreenRecordEvent,
-    ScreenRecordLimit, ScreenRecordStatus, ServiceOptions, Services, SettingsCoordination,
-    ShutdownReport,
+    ScreenRecordLimit, ScreenRecordStatus, SearchAction, ServiceOptions, Services,
+    SettingsCoordination, ShutdownReport,
 };
 pub use updates::{UpdateError, UpdatePhase, UpdateSnapshot};

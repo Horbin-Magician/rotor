@@ -1,10 +1,16 @@
 use super::*;
+use rotor_platform::file_util::FileAction;
+use rotor_searcher::SearchResultItem;
+
+#[derive(Clone, Copy)]
+pub enum SearchAction {
+    Open,
+    OpenFolder,
+    #[cfg(target_os = "windows")]
+    OpenAsAdmin,
+}
 
 impl Services {
-    pub fn search(&self, query: String) -> Result<QueryId, String> {
-        self.search_page(query, false)
-    }
-
     pub fn search_page(&self, query: String, append: bool) -> Result<QueryId, String> {
         self.ensure_running()?;
         self.searcher
@@ -79,47 +85,45 @@ impl Services {
         )
     }
 
-    /// Only result activation counts; revealing its parent or opening settings paths does not.
-    pub fn open_search_result(&self, path: String, as_admin: bool) -> Result<OperationId, String> {
-        let usage = self.search_usage.clone();
-        let epoch = usage.epoch();
+    pub fn open_search_result(
+        &self,
+        item: &SearchResultItem,
+        action: SearchAction,
+    ) -> Result<OperationId, String> {
+        let action = match action {
+            SearchAction::OpenFolder => return self.open_file(item.path.clone()),
+            SearchAction::Open => FileAction::Open,
+            #[cfg(target_os = "windows")]
+            SearchAction::OpenAsAdmin => FileAction::OpenAsAdmin,
+        };
+        self.launch_file(item.file_path.clone(), action, true)
+    }
+
+    pub fn open_file(&self, path: String) -> Result<OperationId, String> {
+        self.launch_file(path, FileAction::Open, false)
+    }
+
+    pub fn reveal_file(&self, path: String) -> Result<OperationId, String> {
+        self.launch_file(path, FileAction::Reveal, false)
+    }
+
+    fn launch_file(
+        &self,
+        path: String,
+        action: FileAction,
+        record_usage: bool,
+    ) -> Result<OperationId, String> {
+        // Capture the epoch at submission so clearing usage also excludes queued opens.
+        let usage = record_usage.then(|| (self.search_usage.clone(), self.search_usage.epoch()));
         self.spawn_job(
             move || {
-                let result = if as_admin {
-                    rotor_platform::file_util::open_file_as_admin(path.clone())
-                } else {
-                    rotor_platform::file_util::open_file(path.clone())
-                }
-                .map_err(|error| error.to_string());
-                if result.is_ok() {
+                action.run(&path).map_err(|error| error.to_string())?;
+                if let Some((usage, epoch)) = usage {
                     if let Err(error) = usage.record_open(&path, epoch) {
                         log::warn!("Cannot save search usage: {error}");
                     }
                 }
-                result
-            },
-            |id, result| RuntimeEvent::FileOpened { id, result },
-        )
-    }
-
-    pub fn open_file(&self, path: String, as_admin: bool) -> Result<OperationId, String> {
-        self.spawn_job(
-            move || {
-                if as_admin {
-                    rotor_platform::file_util::open_file_as_admin(path)
-                } else {
-                    rotor_platform::file_util::open_file(path)
-                }
-                .map_err(|error| error.to_string())
-            },
-            |id, result| RuntimeEvent::FileOpened { id, result },
-        )
-    }
-
-    pub fn reveal_file(&self, path: String) -> Result<OperationId, String> {
-        self.spawn_job(
-            move || {
-                rotor_platform::file_util::reveal_in_folder(path).map_err(|error| error.to_string())
+                Ok(())
             },
             |id, result| RuntimeEvent::FileOpened { id, result },
         )

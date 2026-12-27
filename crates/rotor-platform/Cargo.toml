@@ -7,13 +7,10 @@ edition = "2021"
 raw-window-handle.workspace = true
 arboard = "=3.7.0"
 url.workspace = true
-encoding_rs = "0.8.35"
-plist.workspace = true
 file_icon_provider = "1.0.3"
 image.workspace = true
 log.workspace = true
 rotor-common.workspace = true
-serde.workspace = true
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"
@@ -26,6 +23,7 @@ objc2-app-kit = { version = "0.3.2", features = ["NSPanel"] }
 objc2-foundation = { version = "=0.3.2", features = ["NSRunLoop", "NSDate"] }
 
 [target."cfg(target_os = \"macos\")".dependencies]
+plist.workspace = true
 block2 = "0.6.2"
 objc2 = "0.6.5"
 # CALayer's contentsScale accessors require Core Foundation geometry types.

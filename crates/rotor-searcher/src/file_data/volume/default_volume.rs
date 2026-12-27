@@ -14,7 +14,7 @@ use walkdir::{DirEntry, WalkDir};
 
 use super::super::excluded_dirs::ExcludedDirs;
 use super::default_file_map::FileMap;
-use super::{cache, metadata_modified_at, SearchCursor, SearchPage, VolumeIndexStatus};
+use super::{cache, SearchCursor, SearchPage, VolumeIndexStatus};
 
 const EVENT_CAPACITY: usize = 1024;
 const MAX_EVENT_PATHS: usize = 128;
@@ -94,23 +94,9 @@ impl Volume {
     }
 
     pub fn index_status(&self) -> VolumeIndexStatus {
-        let index_file_metadata = self.cache_path.metadata().ok();
-        let loaded_item_count = self.file_map.len();
-        let index_item_count = match loaded_item_count.max(self.saved_item_count) {
-            0 => None,
-            count => Some(count),
-        };
-
-        VolumeIndexStatus {
-            name: self.drive.clone(),
-            indexed: loaded_item_count > 0 || index_file_metadata.is_some(),
-            index_item_count,
-            index_file_size_bytes: index_file_metadata
-                .as_ref()
-                .map(|metadata| metadata.len())
-                .unwrap_or(0),
-            index_file_modified_at: index_file_metadata.as_ref().and_then(metadata_modified_at),
-        }
+        let loaded = self.file_map.len();
+        let count = loaded.max(self.saved_item_count);
+        VolumeIndexStatus::new(&self.drive, &self.cache_path, loaded > 0, count)
     }
 
     pub fn stop_watching(&mut self) {
@@ -275,29 +261,28 @@ impl Volume {
 
     pub fn find(
         &mut self,
-        query: String,
+        query: &str,
         cursor: Option<SearchCursor>,
         batch: u8,
-        cancel: Arc<AtomicBool>,
+        cancel: &AtomicBool,
     ) -> Option<SearchPage> {
         if query.is_empty() || cancel.load(Ordering::Relaxed) {
             return None;
         }
         if !self.loaded
             && self.file_map.is_empty()
-            && self.serialization_read_with_cancel(Some(&cancel)).is_err()
+            && self.serialization_read_with_cancel(Some(cancel)).is_err()
         {
-            if let Err(error) = self.build_index_with_cancel(Some(&cancel)) {
+            if let Err(error) = self.build_index_with_cancel(Some(cancel)) {
                 log::error!("{} Rebuild index failed: {error}", self.drive);
                 return None;
             }
             // Building persists and releases the index.
-            if self.serialization_read_with_cancel(Some(&cancel)).is_err() {
+            if self.serialization_read_with_cancel(Some(cancel)).is_err() {
                 return None;
             }
         }
-        self.file_map
-            .search(&query, cursor.as_ref(), batch, &cancel)
+        self.file_map.search(query, cursor.as_ref(), batch, cancel)
     }
 
     // Clears the database
@@ -540,7 +525,6 @@ mod event_tests {
     #[test]
     fn coordinator_checkpoints_changes_without_a_search_request() {
         use crate::file_data::{FileData, FileState, SearcherMessage, VolumePack};
-        use std::sync::Mutex;
         use std::time::{Duration, Instant};
         let temp = tempfile::Builder::new()
             .prefix("rotor-idle-loop-")
@@ -562,7 +546,7 @@ mod event_tests {
         let mut data = FileData::new(
             |_| panic!("no search was requested"),
             None,
-            Arc::new(Mutex::new(FileState::Released)),
+            FileState::Released,
         );
         data.volume_packs.push(pack);
         let snapshot = data.snapshot.clone();
@@ -706,7 +690,7 @@ mod event_tests {
         volume.serialization_write().unwrap();
         volume.file_map.clear();
         let result = volume
-            .find("old".into(), None, 20, Arc::new(AtomicBool::new(false)))
+            .find("old", None, 20, &AtomicBool::new(false))
             .unwrap();
         assert!(result.items.is_empty());
         volume.release_index().unwrap();
@@ -747,13 +731,11 @@ mod event_tests {
         fs::write(root.join("report.txt"), b"fixture").unwrap();
         let mut volume = Volume::new(root.to_string_lossy().into_owned());
         volume.cache_path = temp.path().join("cache.idx");
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = AtomicBool::new(false);
         volume.initialize_index(&cancel).unwrap();
         assert!(volume.index_status().indexed);
         volume.serialization_read().unwrap();
-        let page = volume
-            .find("report".into(), None, 20, cancel.clone())
-            .unwrap();
+        let page = volume.find("report", None, 20, &cancel).unwrap();
         assert_eq!(page.items.len(), 1);
         volume.release_index().unwrap();
         assert!(volume.file_map.is_empty());
@@ -888,7 +870,7 @@ mod event_tests {
         volume.update_index().unwrap();
         assert!(!volume.rescan_required.load(Ordering::Acquire));
         let page = volume
-            .find("second".into(), None, 20, Arc::new(AtomicBool::new(false)))
+            .find("second", None, 20, &AtomicBool::new(false))
             .unwrap();
         assert_eq!(page.items.len(), 1);
         volume.stop_watching();

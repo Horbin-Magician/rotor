@@ -11,7 +11,7 @@ use gpui_kit::{
     *,
 };
 use rotor_common::Settings;
-use rotor_runtime::{IndexState, OperationId, RuntimeEvent, Services};
+use rotor_runtime::{IndexState, OperationId, RuntimeEvent, SearchAction, Services};
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -72,7 +72,7 @@ impl SearchView {
         window.set_window_title(search_title(&settings));
         let chinese = is_chinese(&settings);
         services.update_search();
-        let initial = services.search(String::new());
+        let initial = services.search_page(String::new(), false);
         let index_state = if initial.is_ok() {
             IndexState::Loading
         } else {
@@ -190,26 +190,16 @@ impl SearchView {
         }
         cx.notify();
     }
-    fn open(&mut self, folder: bool, admin: bool, cx: &mut Context<Self>) {
+    fn open(&mut self, action: SearchAction, cx: &mut Context<Self>) {
         if self.opening.is_some() || self.results.replacing {
             return;
         }
         let Some(item) = self.results.items.get(self.results.selected) else {
             return;
         };
-        let path = if folder {
-            item.path.clone()
-        } else {
-            item.file_path.clone()
-        };
         // Keep the window until FileOpened arrives: a failure must stay
         // visible here, and success closes the window in handle_event.
-        let opened = if folder {
-            self.services.open_file(path, admin)
-        } else {
-            self.services.open_search_result(path, admin)
-        };
-        match opened {
+        match self.services.open_search_result(item, action) {
             Ok(id) => self.opening = Some(id),
             Err(error) => self.message = error,
         }
@@ -398,8 +388,30 @@ impl SearchView {
             ..Default::default()
         };
         let action_button_width = 38.;
-        let action_count = if cfg!(target_os = "windows") { 2. } else { 1. };
-        let action_bar_width = action_button_width * action_count;
+        let actions = [
+            #[cfg(target_os = "windows")]
+            (
+                "open-admin",
+                "search/admin.svg",
+                if chinese {
+                    "管理员打开"
+                } else {
+                    "Open as administrator"
+                },
+                SearchAction::OpenAsAdmin,
+            ),
+            (
+                "open-folder",
+                "search/folder.svg",
+                if chinese {
+                    "打开目录"
+                } else {
+                    "Open folder"
+                },
+                SearchAction::OpenFolder,
+            ),
+        ];
+        let action_bar_width = action_button_width * actions.len() as f32;
         range
             .map(|index| {
                 let item = &self.results.items[index];
@@ -527,56 +539,22 @@ impl SearchView {
                                 .flex()
                                 .items_center()
                                 .justify_end()
-                                .when(cfg!(target_os = "windows"), |bar| {
-                                    bar.child(
-                                        Button::new(("open-admin", index))
-                                            .text()
-                                            .w(px(action_button_width))
-                                            .h_full()
-                                            .p_0()
-                                            .rounded_none()
-                                            .child(
-                                                Icon::default()
-                                                    .path("search/admin.svg")
-                                                    .size(px(20.)),
-                                            )
-                                            .tooltip(if chinese {
-                                                "管理员打开"
-                                            } else {
-                                                "Open as administrator"
-                                            })
-                                            .disabled(
-                                                self.opening.is_some() || self.results.replacing,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.results.selected = index;
-                                                this.open(false, true, cx);
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    Button::new(("open-folder", index))
+                                .children(actions.iter().map(|&(id, icon, tooltip, action)| {
+                                    Button::new((id, index))
                                         .text()
                                         .w(px(action_button_width))
                                         .h_full()
                                         .p_0()
                                         .rounded_none()
-                                        .child(
-                                            Icon::default().path("search/folder.svg").size(px(20.)),
-                                        )
-                                        .tooltip(if chinese {
-                                            "打开目录"
-                                        } else {
-                                            "Open folder"
-                                        })
+                                        .child(Icon::default().path(icon).size(px(20.)))
+                                        .tooltip(tooltip)
                                         .disabled(self.opening.is_some() || self.results.replacing)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.results.selected = index;
-                                            this.open(true, false, cx);
-                                        })),
-                                )
+                                            this.open(action, cx);
+                                        }))
+                                }))
                                 .with_animation(
                                     ("reveal-actions", self.hover_generation),
                                     Animation::new(Duration::from_millis(300)),
@@ -589,7 +567,7 @@ impl SearchView {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.results.selected = index;
-                        this.open(false, false, cx);
+                        this.open(SearchAction::Open, cx);
                     }))
                     .into_any_element()
             })

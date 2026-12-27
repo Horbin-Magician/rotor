@@ -1,29 +1,30 @@
-pub mod file_data;
+mod file_data;
 mod highlights;
 mod icons;
 pub use highlights::SearchHighlights;
 mod latest;
 mod mailbox;
 mod request;
-pub mod usage;
-pub use file_data::FileState as IndexState;
-pub use request::{
-    QueryId, SearchBatch, SearchIconBatch, SearchOutcome, SearchRequest, SearchUnavailable,
+mod usage;
+pub use file_data::{
+    FileState as IndexState, SearchIndexStatus, SearchResultItem, VolumeIndexStatus,
 };
+pub use request::{QueryId, SearchBatch, SearchIconBatch, SearchOutcome, SearchUnavailable};
+pub use usage::UsageStore;
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc, Mutex,
 };
 
-use file_data::{FileData, FileState, SearchIndexStatus, SearcherMessage, SharedFileState};
+use file_data::{FileData, FileState, SearcherMessage};
+use request::SearchRequest;
 
 static NEXT_QUERY: AtomicU64 = AtomicU64::new(1);
 
 pub struct Searcher {
     worker: Mutex<Option<std::thread::JoinHandle<bool>>>,
     searcher_msg_sender: mailbox::Sender,
-    search_index_state: SharedFileState,
     stopped: AtomicBool,
     snapshot: Arc<Mutex<SearchIndexStatus>>,
 }
@@ -31,21 +32,14 @@ pub struct Searcher {
 #[derive(Clone)]
 pub struct SearchIndexStatusReader {
     snapshot: Arc<Mutex<SearchIndexStatus>>,
-    search_index_state: SharedFileState,
 }
 
 impl SearchIndexStatusReader {
     pub fn index_status(&self) -> SearchIndexStatus {
-        let mut status = self
-            .snapshot
+        self.snapshot
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        status.state = *self
-            .search_index_state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        status
+            .clone()
     }
 }
 
@@ -53,7 +47,7 @@ impl Searcher {
     pub fn new<F>(
         profile: std::path::PathBuf,
         exclusions: &str,
-        usage: Arc<usage::UsageStore>,
+        usage: Arc<UsageStore>,
         find_result_callback: F,
         icon_result_callback: impl Fn(SearchIconBatch) + Send + 'static,
         state_change_callback: Option<Box<dyn Fn(IndexState) + Send>>,
@@ -62,24 +56,22 @@ impl Searcher {
         F: Fn(SearchBatch) + Send + 'static,
     {
         let (searcher_msg_sender, searcher_msg_receiver) = mailbox::channel();
-        let search_index_state = Arc::new(Mutex::new(FileState::Unbuild));
 
-        let mut _file_data = FileData::configured(
+        let mut file_data = FileData::configured(
             file_data::IndexOptions::new(profile, exclusions),
             find_result_callback,
             state_change_callback,
-            search_index_state.clone(),
+            FileState::Unbuild,
         );
-        _file_data.usage = Some(usage);
-        _file_data.icons = Some(icons::IconWorker::new(icon_result_callback));
-        let snapshot = _file_data.snapshot.clone();
-        let worker = FileData::event_loop(searcher_msg_receiver, _file_data);
+        file_data.usage = Some(usage);
+        file_data.icons = Some(icons::IconWorker::new(icon_result_callback));
+        let snapshot = file_data.snapshot.clone();
+        let worker = FileData::event_loop(searcher_msg_receiver, file_data);
         let _ = searcher_msg_sender.send(SearcherMessage::Startup);
 
         Searcher {
             worker: Mutex::new(Some(worker)),
             searcher_msg_sender,
-            search_index_state,
             stopped: AtomicBool::new(false),
             snapshot,
         }
@@ -87,10 +79,6 @@ impl Searcher {
 
     pub fn update(&self) {
         let _ = self.searcher_msg_sender.send(SearcherMessage::Update);
-    }
-
-    pub fn find(&self, filename: String) -> Result<QueryId, SearchUnavailable> {
-        self.find_page(filename, false)
     }
 
     pub fn find_page(&self, filename: String, append: bool) -> Result<QueryId, SearchUnavailable> {
@@ -146,7 +134,6 @@ impl Searcher {
     pub fn index_status_reader(&self) -> SearchIndexStatusReader {
         SearchIndexStatusReader {
             snapshot: self.snapshot.clone(),
-            search_index_state: self.search_index_state.clone(),
         }
     }
 }
@@ -167,9 +154,8 @@ mod tests {
             Searcher {
                 worker: Mutex::new(None),
                 searcher_msg_sender: sender,
-                search_index_state: Arc::new(Mutex::new(FileState::Ready)),
                 stopped: AtomicBool::new(false),
-                snapshot: Arc::new(Mutex::new(SearchIndexStatus::empty())),
+                snapshot: Arc::new(Mutex::new(SearchIndexStatus::new(FileState::Ready))),
             },
             receiver,
         )
@@ -192,8 +178,8 @@ mod tests {
         let (first, _first_receiver) = service();
         let (second, _second_receiver) = service();
         assert_ne!(
-            first.find("same".into()).unwrap(),
-            second.find("same".into()).unwrap()
+            first.find_page("same".into(), false).unwrap(),
+            second.find_page("same".into(), false).unwrap()
         );
     }
 
@@ -201,9 +187,9 @@ mod tests {
     fn requests_fail_after_shutdown_or_receiver_disconnect() {
         let (first, _receiver) = service();
         first.shutdown();
-        assert!(first.find("query".into()).is_err());
+        assert!(first.find_page("query".into(), false).is_err());
         let (second, receiver) = service();
         drop(receiver);
-        assert!(second.find("query".into()).is_err());
+        assert!(second.find_page("query".into(), false).is_err());
     }
 }

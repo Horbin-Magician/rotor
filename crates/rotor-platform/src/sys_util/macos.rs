@@ -1,4 +1,4 @@
-use super::{MemoryUsage, PermissionStatus, WindowRect};
+use super::{Permission, WindowRect};
 use core_foundation::{
     array::CFArray,
     base::{CFType, TCFType},
@@ -11,11 +11,17 @@ use core_graphics::window::{
     kCGWindowListOptionOnScreenOnly,
 };
 
-pub(super) fn get_all_window_rect() -> Result<Vec<WindowRect>, Box<dyn std::error::Error>> {
-    window_rectangles().map_err(Into::into)
+pub fn search_roots() -> Vec<String> {
+    let mut roots = Vec::new();
+    match std::env::var("HOME") {
+        Ok(home) => roots.push(home),
+        Err(error) => log::warn!("Failed to read HOME for search volumes: {error}"),
+    }
+    roots.extend(["/Applications".into(), "/System/Applications".into()]);
+    roots
 }
 
-pub(super) fn get_cursor_position() -> Result<(i32, i32), Box<dyn std::error::Error>> {
+pub fn get_cursor_position() -> Result<(i32, i32), Box<dyn std::error::Error>> {
     use core_graphics::event::CGEvent;
     use core_graphics::event_source::CGEventSource;
     use core_graphics::event_source::CGEventSourceStateID;
@@ -30,7 +36,8 @@ pub(super) fn get_cursor_position() -> Result<(i32, i32), Box<dyn std::error::Er
     Err("Failed to get cursor position".into())
 }
 
-pub(super) fn get_memory_usage() -> Result<MemoryUsage, Box<dyn std::error::Error>> {
+/// Total resident memory in bytes.
+pub fn resident_bytes() -> Result<u64, Box<dyn std::error::Error>> {
     let mut task_info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
     let info_size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
     let result = unsafe {
@@ -48,49 +55,32 @@ pub(super) fn get_memory_usage() -> Result<MemoryUsage, Box<dyn std::error::Erro
     }
 
     let task_info = unsafe { task_info.assume_init() };
-    Ok(MemoryUsage {
-        resident_bytes: task_info.pti_resident_size,
-    })
+    Ok(task_info.pti_resident_size)
 }
 
-pub(super) fn get_permission_statuses() -> Vec<PermissionStatus> {
-    vec![
-        PermissionStatus {
-            key: "accessibility".into(),
-            name: "Accessibility".into(),
-            granted: Some(crate::selection::accessibility_permission()),
-            detail: "Required for selection translation".into(),
-        },
-        PermissionStatus {
-            key: "screen_capture".to_string(),
-            name: "Screen Capture".to_string(),
-            granted: check_macos_screen_capture_permission(),
-            detail: "Required for screenshot capture".to_string(),
-        },
-        PermissionStatus {
-            key: "file_search".to_string(),
-            name: "File Search".to_string(),
-            granted: Some(true),
-            detail: "Uses the current user's readable folders".to_string(),
-        },
-    ]
-}
-
-fn check_macos_screen_capture_permission() -> Option<bool> {
+pub fn get_permission_statuses() -> [(Permission, bool); 3] {
     extern "C" {
         fn CGPreflightScreenCaptureAccess() -> bool;
     }
-
-    Some(unsafe { CGPreflightScreenCaptureAccess() })
+    [
+        (
+            Permission::Accessibility,
+            crate::selection::accessibility_permission(),
+        ),
+        (Permission::ScreenCapture, unsafe {
+            CGPreflightScreenCaptureAccess()
+        }),
+        (Permission::FileSearch, true),
+    ]
 }
 
-fn window_rectangles() -> Result<Vec<WindowRect>, String> {
+pub fn get_all_window_rect() -> Result<Vec<WindowRect>, Box<dyn std::error::Error>> {
     let windows = copy_window_info(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID,
     )
     .ok_or("Could not enumerate on-screen windows")?;
-    rectangles_from_snapshot(&windows)
+    rectangles_from_snapshot(&windows).map_err(Into::into)
 }
 
 fn rectangles_from_snapshot(windows: &CFArray) -> Result<Vec<WindowRect>, String> {

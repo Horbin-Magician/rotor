@@ -1,42 +1,39 @@
-use super::{MemoryUsage, PermissionStatus, WindowRect};
-use is_root::is_root;
-use std::ffi::{CStr, CString};
-use windows::Win32::Foundation;
+use super::{Permission, WindowRect};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Storage::FileSystem;
 use windows::Win32::System::{ProcessStatus, Threading};
 
-pub(super) fn is_ntfs(vol: char) -> bool {
-    if let Ok(root_path_name) = CString::new(format!("{}:\\", vol)) {
-        let mut volume_name_buffer = vec![0u8; Foundation::MAX_PATH as usize];
-        let mut volume_serial_number: u32 = 0;
-        let mut maximum_component_length: u32 = 0;
-        let mut file_system_flags: u32 = 0;
-        let mut file_system_name_buffer = vec![0u8; Foundation::MAX_PATH as usize];
+/// The journal index accepts NTFS drive letters without a colon or separator.
+pub fn search_roots() -> Vec<String> {
+    let drives = unsafe { FileSystem::GetLogicalDrives() };
+    (b'A'..=b'Z')
+        .filter(|drive| drives & (1 << (drive - b'A')) != 0 && is_ntfs(*drive))
+        .map(|drive| char::from(drive).to_string())
+        .collect()
+}
 
-        unsafe {
-            if FileSystem::GetVolumeInformationA(
-                windows::core::PCSTR(root_path_name.as_ptr() as *const u8),
-                Some(&mut volume_name_buffer),
-                Some(&mut volume_serial_number),
-                Some(&mut maximum_component_length),
-                Some(&mut file_system_flags),
-                Some(&mut file_system_name_buffer),
-            )
-            .is_ok()
-            {
-                let result = CStr::from_ptr(file_system_name_buffer.as_ptr() as *const i8);
-                return result.to_string_lossy() == "NTFS";
-            }
-        }
+fn is_ntfs(drive: u8) -> bool {
+    let root = [drive, b':', b'\\', 0];
+    let mut name = [0u8; windows::Win32::Foundation::MAX_PATH as usize];
+    // Only the filesystem name is needed. Both buffers live through the call.
+    unsafe {
+        FileSystem::GetVolumeInformationA(
+            windows::core::PCSTR(root.as_ptr()),
+            None,
+            None,
+            None,
+            None,
+            Some(&mut name),
+        )
+        .is_ok()
+            && name.starts_with(b"NTFS\0")
     }
-    false
 }
 
 // On Windows, enumerate top-level windows directly so the rects cover the full
 // visible frame (title bar included) in physical pixels, and a single bad
 // window cannot fail the whole list.
-pub(super) fn get_all_window_rect() -> Result<Vec<WindowRect>, Box<dyn std::error::Error>> {
+pub fn get_all_window_rect() -> Result<Vec<WindowRect>, Box<dyn std::error::Error>> {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{LPARAM, RECT};
     use windows::Win32::Graphics::Dwm::{
@@ -125,7 +122,7 @@ pub(super) fn get_all_window_rect() -> Result<Vec<WindowRect>, Box<dyn std::erro
     Ok(res)
 }
 
-pub(super) fn get_cursor_position() -> Result<(i32, i32), Box<dyn std::error::Error>> {
+pub fn get_cursor_position() -> Result<(i32, i32), Box<dyn std::error::Error>> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
@@ -136,7 +133,8 @@ pub(super) fn get_cursor_position() -> Result<(i32, i32), Box<dyn std::error::Er
     Ok((point.x, point.y))
 }
 
-pub(super) fn get_memory_usage() -> Result<MemoryUsage, Box<dyn std::error::Error>> {
+/// Private working set in bytes.
+pub fn resident_bytes() -> Result<u64, Box<dyn std::error::Error>> {
     let mut counters = ProcessStatus::PROCESS_MEMORY_COUNTERS_EX2 {
         cb: std::mem::size_of::<ProcessStatus::PROCESS_MEMORY_COUNTERS_EX2>() as u32,
         ..Default::default()
@@ -151,32 +149,15 @@ pub(super) fn get_memory_usage() -> Result<MemoryUsage, Box<dyn std::error::Erro
         )?;
     }
 
-    Ok(MemoryUsage {
-        // PrivateUsage measures commit, not resident private pages.
-        resident_bytes: counters.PrivateWorkingSetSize as u64,
-    })
+    // PrivateUsage measures commit, not resident private pages.
+    Ok(counters.PrivateWorkingSetSize as u64)
 }
 
-pub(super) fn get_permission_statuses() -> Vec<PermissionStatus> {
-    vec![
-        PermissionStatus {
-            key: "administrator".to_string(),
-            name: "Administrator".to_string(),
-            granted: Some(is_root()),
-            detail: "Required for NTFS journal indexing and admin file launches".to_string(),
-        },
-        PermissionStatus {
-            key: "screen_capture".to_string(),
-            name: "Screen Capture".to_string(),
-            granted: Some(true),
-            detail: "Allowed by the desktop session".to_string(),
-        },
-        PermissionStatus {
-            key: "file_search".to_string(),
-            name: "File Search".to_string(),
-            granted: Some(true),
-            detail: "Uses readable NTFS volumes".to_string(),
-        },
+pub fn get_permission_statuses() -> [(Permission, bool); 3] {
+    [
+        (Permission::Administrator, crate::desktop::is_elevated()),
+        (Permission::ScreenCapture, true),
+        (Permission::FileSearch, true),
     ]
 }
 
@@ -184,8 +165,8 @@ pub(super) fn get_permission_statuses() -> Vec<PermissionStatus> {
 mod tests {
     #[test]
     fn current_process_private_working_set_is_available() {
-        let memory = super::get_memory_usage().expect("private working set query failed");
-        assert!(memory.resident_bytes > 0);
+        let memory = super::resident_bytes().expect("private working set query failed");
+        assert!(memory > 0);
     }
 
     #[test]

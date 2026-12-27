@@ -1,25 +1,29 @@
-use std::{collections::HashMap, error::Error, fs, io::Cursor, path::Path};
+//! Localized display names used as search aliases for application bundles.
+use std::{fs, io::Cursor, path::Path};
 
-pub fn get_app_trans_names(app_path: &Path) -> Result<HashMap<String, String>, Box<dyn Error>> {
-    let mut names = HashMap::new();
-    for entry in fs::read_dir(app_path.join("Contents/Resources"))? {
-        // One unreadable localization must not discard the others.
-        let Ok(entry) = entry else { continue };
-        let file_name = entry.file_name();
-        let Some(language) = file_name
-            .to_str()
-            .and_then(|name| name.strip_suffix(".lproj"))
-        else {
+pub(super) fn aliases(file_name: &str, parent: &Path) -> Vec<String> {
+    if !file_name.ends_with(".app") {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(parent.join(file_name).join("Contents/Resources")) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        if entry.path().extension().is_none_or(|ext| ext != "lproj") {
             continue;
-        };
+        }
         let Ok(bytes) = fs::read(entry.path().join("InfoPlist.strings")) else {
             continue;
         };
-        if let Some(name) = bundle_name(&bytes) {
-            names.insert(language.to_owned(), name);
+        if let Some(name) = bundle_name(&bytes).filter(|name| !file_name.contains(name)) {
+            names.push(name);
         }
     }
-    Ok(names)
+    // Several locales can use the same name. Keep one stable order for cache and search.
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 fn bundle_name(bytes: &[u8]) -> Option<String> {
@@ -211,20 +215,23 @@ mod tests {
     }
 
     #[test]
-    fn ignores_invalid_localizations_without_losing_valid_names() {
+    fn keeps_distinct_localized_aliases_and_skips_invalid_or_redundant_names() {
         let root = tempfile::tempdir().unwrap();
         for (language, bytes) in [
             ("zh_CN", b"CFBundleName=\"\\U5FAE\\U4FE1\";".as_slice()),
+            ("zh_Hans", b"CFBundleName=\"\\U5FAE\\U4FE1\";".as_slice()),
+            ("en", b"CFBundleName=\"Sample\";".as_slice()),
+            ("fr", b"CFBundleName=\"Exemple\";".as_slice()),
             ("broken", b"\xff\xfe\x00".as_slice()),
             ("truncated", b"CFBundleName=\"unfinished".as_slice()),
         ] {
             let directory = root
                 .path()
-                .join(format!("Contents/Resources/{language}.lproj"));
+                .join(format!("Sample.app/Contents/Resources/{language}.lproj"));
             fs::create_dir_all(&directory).unwrap();
             fs::write(directory.join("InfoPlist.strings"), bytes).unwrap();
         }
-        let names = get_app_trans_names(root.path()).unwrap();
-        assert_eq!(names, HashMap::from([("zh_CN".into(), "微信".into())]));
+        assert_eq!(aliases("Sample.app", root.path()), ["Exemple", "微信"]);
+        assert!(aliases("Sample", root.path()).is_empty());
     }
 }

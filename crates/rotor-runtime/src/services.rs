@@ -9,7 +9,7 @@ use rotor_screenshot::{
     monitor::{self, MonitorConfig},
 };
 use rotor_searcher::{
-    file_data::SearchIndexStatus, IndexState, QueryId, SearchBatch, SearchIconBatch, Searcher,
+    IndexState, QueryId, SearchBatch, SearchIconBatch, SearchIndexStatus, Searcher,
 };
 use rotor_translator::engine::{self, EngineConfig, TranslateResult, TranslateStreamEvent};
 use std::{
@@ -35,6 +35,7 @@ mod settings;
 mod settings_worker;
 mod system;
 mod translation;
+pub use search::SearchAction;
 pub use settings_worker::SettingsCoordination;
 use settings_worker::{
     merge_settings_changes, settings_loop, SettingsCommand, SettingsPatch, SettingsTail,
@@ -174,7 +175,7 @@ pub struct Overview {
     pub architecture: &'static str,
     pub data_directory: String,
     pub resident_bytes: Result<u64, String>,
-    pub permissions: Vec<rotor_platform::sys_util::PermissionStatus>,
+    pub permissions: [(crate::Permission, bool); 3],
     pub autostart: Result<bool, String>,
     pub ocr_loaded: Option<bool>,
 }
@@ -209,7 +210,7 @@ pub struct Services {
     settings_worker: Mutex<Option<JoinHandle<()>>>,
     pins: PinService,
     searcher: Option<Searcher>,
-    search_usage: Arc<rotor_searcher::usage::UsageStore>,
+    search_usage: Arc<rotor_searcher::UsageStore>,
     chat: SingleFlight,
     ai_test: SingleFlight,
     translation: SingleFlight,
@@ -269,9 +270,7 @@ impl Services {
             events.clone(),
             coordinate_shortcuts.clone(),
         ));
-        let search_usage = Arc::new(rotor_searcher::usage::UsageStore::new(
-            data_directory.clone(),
-        ));
+        let search_usage = Arc::new(rotor_searcher::UsageStore::new(data_directory.clone()));
         let searcher = options.index_files.then(|| {
             let results = events.clone();
             let icons = events.clone();

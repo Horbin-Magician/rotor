@@ -1,4 +1,5 @@
 use super::*;
+use rotor_runtime::Permission;
 
 impl SettingsView {
     pub(super) fn refresh_index(&mut self, cx: &mut Context<Self>) {
@@ -258,7 +259,8 @@ impl SettingsView {
                                 .map(|status| {
                                     format!(
                                         "{}/{}",
-                                        status.indexed_volume_count, status.volume_count
+                                        status.indexed_volume_count,
+                                        status.volumes.len()
                                     )
                                 })
                                 .unwrap_or_else(|| "—".into()),
@@ -277,7 +279,7 @@ impl SettingsView {
                                         overview
                                             .permissions
                                             .iter()
-                                            .filter(|permission| permission.granted == Some(true))
+                                            .filter(|(_, granted)| *granted)
                                             .count(),
                                         overview.permissions.len()
                                     )
@@ -294,37 +296,40 @@ impl SettingsView {
                 self.t("权限使用情况", "Permission details"),
                 cx,
             ));
-            for permission in &overview.permissions {
-                let (label, detail) = match permission.key.as_str() {
-                    "administrator" => (
+            for (permission, granted) in overview.permissions {
+                let (id, label, detail) = match permission {
+                    Permission::Administrator => (
+                        "permission-administrator",
                         self.t("管理员权限", "Administrator"),
                         self.t(
                             "用于 NTFS 日志索引及管理员启动",
                             "For NTFS journal indexing and admin launches",
                         ),
                     ),
-                    "screen_capture" => (
+                    Permission::ScreenCapture => (
+                        "permission-screen_capture",
                         self.t("屏幕录制", "Screen recording"),
                         self.t("用于截图捕获", "For screenshot capture"),
                     ),
-                    "accessibility" => (
+                    Permission::Accessibility => (
+                        "permission-accessibility",
                         self.t("辅助功能", "Accessibility"),
                         self.t("用于划词翻译", "For selection translation"),
                     ),
-                    "file_search" => (
+                    Permission::FileSearch => (
+                        "permission-file_search",
                         self.t("文件搜索", "File search"),
                         self.t(
                             "使用当前用户可读取的目录或卷",
                             "Uses folders or volumes readable by the current user",
                         ),
                     ),
-                    _ => (permission.name.as_str(), permission.detail.as_str()),
                 };
                 let colors = appearance::palette(cx);
-                let (status_color, status_label, status_symbol) = match permission.granted {
-                    Some(true) => (cx.theme().success, self.t("可用", "Available"), ""),
-                    Some(false) => (cx.theme().danger, self.t("未授予", "Not granted"), "×"),
-                    None => (colors.secondary, self.t("未知", "Unknown"), "?"),
+                let (status_color, status_label) = if granted {
+                    (cx.theme().success, self.t("可用", "Available"))
+                } else {
+                    (cx.theme().danger, self.t("未授予", "Not granted"))
                 };
                 permissions = permissions.child(
                     div()
@@ -355,7 +360,7 @@ impl SettingsView {
                         )
                         .child(
                             div()
-                                .id(SharedString::from(format!("permission-{}", permission.key)))
+                                .id(id)
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -370,12 +375,10 @@ impl SettingsView {
                                     gpui_kit::component::tooltip::Tooltip::new(status_label)
                                         .build(window, cx)
                                 })
-                                .when(permission.granted == Some(true), |indicator| {
+                                .when(granted, |indicator| {
                                     indicator.child(Icon::new(IconName::Check).size(px(13.)))
                                 })
-                                .when(permission.granted != Some(true), |indicator| {
-                                    indicator.child(status_symbol)
-                                }),
+                                .when(!granted, |indicator| indicator.child("×")),
                         ),
                 );
             }

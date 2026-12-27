@@ -1,7 +1,4 @@
-//! File launching, bundle metadata and icon helpers shared by search and the shell.
-
-mod bundle_names;
-pub use bundle_names::get_app_trans_names;
+//! File launching and icon helpers shared by search and the shell.
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -20,28 +17,25 @@ use image::RgbaImage;
 use std::error::Error;
 use std::path::Path;
 
-pub fn open_file(file_path: String) -> Result<(), Box<dyn Error>> {
-    let path = Path::new(&file_path);
-    if !path.exists() {
-        return Err(format!("File does not exist: {}", file_path).into());
-    }
-    native::open_file(&file_path)
+pub enum FileAction {
+    Open,
+    Reveal,
+    #[cfg(target_os = "windows")]
+    OpenAsAdmin,
 }
 
-pub fn open_file_as_admin(file_path: String) -> Result<(), Box<dyn Error>> {
-    let path = Path::new(&file_path);
-    if !path.exists() {
-        return Err(format!("File does not exist: {}", file_path).into());
+impl FileAction {
+    pub fn run(self, path: &str) -> Result<(), Box<dyn Error>> {
+        if !Path::new(path).exists() {
+            return Err(format!("File does not exist: {path}").into());
+        }
+        match self {
+            Self::Open => native::open_file(path),
+            Self::Reveal => native::reveal_in_folder(path),
+            #[cfg(target_os = "windows")]
+            Self::OpenAsAdmin => native::open_file_as_admin(path),
+        }
     }
-    native::open_file_as_admin(&file_path)
-}
-
-pub fn reveal_in_folder(file_path: String) -> Result<(), Box<dyn Error>> {
-    let path = Path::new(&file_path);
-    if !path.exists() {
-        return Err(format!("File does not exist: {}", file_path).into());
-    }
-    native::reveal_in_folder(&file_path)
 }
 
 /// Native RGBA pixels; callers can share them without PNG/Base64 round trips.

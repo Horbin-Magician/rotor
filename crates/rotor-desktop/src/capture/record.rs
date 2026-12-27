@@ -343,7 +343,7 @@ fn handle_action(session: u64, action: ScreenRecordAction, window: &mut Window, 
             if let Err(error) = cx
                 .global::<ShellState>()
                 .services
-                .open_file(path.to_string_lossy().into_owned(), false)
+                .open_file(path.to_string_lossy().into_owned())
             {
                 log::warn!("Open exported recording: {error}");
             }
