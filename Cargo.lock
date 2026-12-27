@@ -6664,7 +6664,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-canvas"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "image",
  "resvg 0.51.0",
@@ -6674,7 +6674,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-common"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "log",
  "serde",
@@ -6686,7 +6686,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-desktop"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -6710,7 +6710,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-platform"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -6738,7 +6738,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-runtime"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "async-channel",
  "global-hotkey",
@@ -6759,7 +6759,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-screenshot"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "gif 0.14.2",
  "image",
@@ -6776,7 +6776,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-searcher"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "encoding_rs",
  "fxhash",
@@ -6797,7 +6797,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-translator"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "reqwest",
  "rotor-common",
@@ -6808,7 +6808,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-ui"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "async-channel",
  "chrono",
@@ -6827,7 +6827,7 @@ dependencies = [
 
 [[package]]
 name = "rotor-updater"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "flate2",
  "futures-util",
@@ -10248,7 +10248,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "minisign",
  "plist",
