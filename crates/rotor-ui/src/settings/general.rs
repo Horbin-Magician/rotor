@@ -90,17 +90,7 @@ impl SettingsView {
                 self.t("全局快捷键", "Global shortcuts"),
                 cx,
             ));
-        for key in [
-            "shortcut_screenshot",
-            "shortcut_search",
-            "shortcut_translate_select",
-            "shortcut_translate_input",
-        ] {
-            let field = self
-                .fields
-                .iter()
-                .find(|field| field.key == key)
-                .expect("global shortcut field");
+        for field in shortcuts::GLOBAL {
             shortcuts = shortcuts.child(self.shortcut_field(field, cx));
         }
         shortcuts

@@ -5,6 +5,7 @@ pub mod persistence;
 pub mod recording;
 pub mod resources;
 pub mod settings;
+pub mod shortcuts;
 pub mod startup_flags;
 
 pub use config::{Config, ConfigService, DEFAULT_QUICK_ACTIONS};

@@ -197,7 +197,7 @@ pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
     cx.open_window(options, |window, cx| {
         let appearance = observe_theme(window);
         let view = cx.new(|cx| {
-            rotor_ui::SettingsView::new(config.as_ref().clone(), services, window, cx)
+            rotor_ui::SettingsView::new(config, services, window, cx)
                 .with_development_shortcuts(development_shortcuts)
         });
         cx.subscribe(

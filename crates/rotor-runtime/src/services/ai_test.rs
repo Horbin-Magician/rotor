@@ -2,9 +2,9 @@ use super::*;
 
 impl Services {
     /// Test a draft independently of saved settings and active translations.
-    pub fn test_ai_provider(&self, draft: Config) -> Result<OperationId, String> {
+    pub fn test_ai_provider(&self, draft: &Config) -> Result<OperationId, String> {
         self.ensure_running()?;
-        let mut config = EngineConfig::from_config(&draft);
+        let mut config = EngineConfig::from_config(draft);
         config.engine = rotor_common::TranslatorEngine::Ai;
         config.target_lang = "en".into();
         let events = self.events.clone();
@@ -40,25 +40,15 @@ mod tests {
     fn invalid_draft_reports_its_identity_without_saving_settings() {
         let directory = tempfile::tempdir().unwrap();
         let config = ConfigService::load_from(directory.path()).unwrap();
-        let (services, events) = Services::new(
-            Arc::new(Mutex::new(config)),
-            None,
-            ServiceOptions { index_files: false },
-        )
-        .unwrap();
-        let saved = services.settings();
+        let (services, events) = test_services(config);
+        let saved = services.settings_snapshot();
         let draft = Config::from([
             ("ai_provider".into(), "openai".into()),
             ("ai_openai_api_key".into(), "fixture-secret".into()),
             ("ai_openai_model".into(), String::new()),
         ]);
-        let id = services.test_ai_provider(draft).unwrap();
-        let event = services.runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), events.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        });
+        let id = services.test_ai_provider(&draft).unwrap();
+        let event = next_event(&services, &events);
         match event {
             RuntimeEvent::AiProviderTested { id: actual, result } => {
                 assert_eq!(actual, id);
@@ -66,7 +56,7 @@ mod tests {
             }
             _ => panic!("expected provider test result"),
         }
-        assert_eq!(services.settings(), saved);
+        assert_eq!(services.settings_snapshot(), saved);
         assert!(!directory.path().join("config.toml").exists());
         services.shutdown();
     }

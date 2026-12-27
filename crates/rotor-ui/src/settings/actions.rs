@@ -36,11 +36,17 @@ pub(super) enum Recording {
     Setting(&'static str),
     Action(String),
 }
+impl Recording {
+    pub(super) fn is_pin(&self) -> bool {
+        matches!(self, Self::Setting(key) if shortcuts::is_pin(key))
+    }
+}
+
 pub(super) struct ActionFields {
     extra: rotor_runtime::quick::ActionExtensions,
     id: String,
     name: Entity<InputState>,
-    shortcut: Entity<InputState>,
+    shortcut: String,
     command: Entity<TextareaState>,
     enabled: bool,
     _input_events: Vec<Subscription>,
@@ -52,15 +58,9 @@ impl ActionFields {
         cx: &mut Context<SettingsView>,
     ) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).default_value(action.name));
-        let shortcut = cx.new(|cx| InputState::new(window, cx).default_value(action.shortcut));
         let command = cx.new(|cx| TextareaState::new(window, cx).default_value(action.command));
         let input_events = vec![
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
-                if matches!(event, gpui_kit::component::input::InputEvent::Change) {
-                    this.schedule_action_save(window, cx);
-                }
-            }),
-            cx.subscribe_in(&shortcut, window, |this, _, event, window, cx| {
                 if matches!(event, gpui_kit::component::input::InputEvent::Change) {
                     this.schedule_action_save(window, cx);
                 }
@@ -75,7 +75,7 @@ impl ActionFields {
             extra: action.extra,
             id: action.id,
             name,
-            shortcut,
+            shortcut: action.shortcut,
             command,
             enabled: action.enabled,
             _input_events: input_events,
@@ -86,7 +86,7 @@ impl ActionFields {
             extra: self.extra.clone(),
             id: self.id.clone(),
             name: self.name.read(cx).value().to_string(),
-            shortcut: self.shortcut.read(cx).value().to_string(),
+            shortcut: self.shortcut.clone(),
             command: self.command.read(cx).value().to_string(),
             enabled: self.enabled,
         }
@@ -101,17 +101,13 @@ impl SettingsView {
         self.actions.iter().any(|action| {
             action.name.update(cx, |input, cx| {
                 input.marked_text_range(window, cx).is_some()
-            }) || action.shortcut.update(cx, |input, cx| {
-                input.marked_text_range(window, cx).is_some()
             }) || action.command.update(cx, |input, cx| {
                 input.marked_text_range(window, cx).is_some()
             })
         })
     }
-    pub(super) fn sync_saved_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_keys.iter().any(|key| key == "quick_actions")
-            && let Ok(actions) = self.services.quick_actions()
-        {
+    pub(super) fn sync_saved_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(actions) = self.services.quick_actions() {
             if self
                 .actions
                 .iter()
@@ -164,25 +160,17 @@ impl SettingsView {
             .iter()
             .map(|action| action.value(cx))
             .collect::<Vec<_>>();
-        let normalized = rotor_runtime::quick::normalize_actions(actions.clone());
-        if normalized
-            .as_ref()
-            .is_ok_and(|actions| self.services.quick_actions().as_ref() == Ok(actions))
-        {
-            self.manual_failed = false;
-            return;
-        }
         self.submit_actions(actions, cx);
     }
     fn submit_actions(&mut self, actions: Vec<QuickAction>, cx: &mut Context<Self>) {
         if self.controls_locked() {
             return;
         }
-        match self.services.save_quick_actions(actions) {
-            Ok(id) => {
+        match self.services.save_quick_actions_if_changed(actions) {
+            Ok(None) => self.manual_failed = false,
+            Ok(Some(id)) => {
                 self.manual_failed = false;
-                self.pending = Some(id);
-                self.pending_keys = vec!["quick_actions".into()];
+                self.pending = Some((id, SaveKind::QuickActions));
                 self.message.clear();
             }
             Err(error) => {
@@ -208,7 +196,7 @@ impl SettingsView {
             .iter()
             .map(|action| action.value(cx))
             .collect::<Vec<_>>();
-        let Some(plan) = plan_action_change(&drafts, &saved, self.editing_action.is_some(), change)
+        let Some(plan) = plan_action_change(drafts, &saved, self.editing_action.is_some(), &change)
         else {
             return;
         };
@@ -367,10 +355,8 @@ impl SettingsView {
 
     fn action_description(&self, action: &ActionFields, cx: &App) -> Div {
         let colors = appearance::palette(cx);
-        let shortcut = crate::shortcut::effective_label(
-            &action.shortcut.read(cx).value(),
-            self.development_shortcuts,
-        );
+        let shortcut =
+            crate::shortcut::effective_label(&action.shortcut, self.development_shortcuts);
         let name = div()
             .min_w_0()
             .truncate()
@@ -516,7 +502,7 @@ impl SettingsView {
                 ("record-action", index),
                 label,
                 Recording::Action(action.id.clone()),
-                &action.shortcut.read(cx).value(),
+                &action.shortcut,
                 cx,
             ),
         )
@@ -529,16 +515,11 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.closing.is_pending() {
+            return;
+        }
         match target {
-            Recording::Setting(key) => {
-                let Some(field) = self.fields.iter().find(|field| field.key == key) else {
-                    return;
-                };
-                field
-                    .state
-                    .update(cx, |field, cx| field.set_value(value, window, cx));
-                self.observe_field(key, true, window, cx);
-            }
+            Recording::Setting(key) => self.submit_field(key, value, false, true, cx),
             Recording::Action(id) => {
                 let Some(action) = self.actions.iter_mut().find(|action| action.id == id) else {
                     return;
@@ -547,9 +528,7 @@ impl SettingsView {
                 if value.is_empty() {
                     action.enabled = false;
                 }
-                action
-                    .shortcut
-                    .update(cx, |field, cx| field.set_value(value, window, cx));
+                action.shortcut = value;
                 self.flush_actions(window, cx);
             }
         }
@@ -596,8 +575,9 @@ mod tests {
         app.update(gpui_kit::component::init);
         let mut view = None;
         let (_, cx) = app.add_window_view(|window, cx| {
-            let settings =
-                cx.new(|cx| SettingsView::new(services.settings(), services.clone(), window, cx));
+            let settings = cx.new(|cx| {
+                SettingsView::new(services.settings_snapshot(), services.clone(), window, cx)
+            });
             view = Some(settings.clone());
             Root::new(settings, window, cx)
         });
@@ -639,6 +619,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn failed_shortcut_preserves_the_draft_and_retries_after_the_conflict_is_removed(
+        app: &mut gpui::TestAppContext,
+    ) {
+        use super::*;
+        use gpui::AppContext;
+        use gpui_kit::component::Root;
+        let save = "shortcut_pinwin_save";
+        let copy = "shortcut_pinwin_copy";
+        let (profile, services, events) = crate::test_services(&[(save, "S"), (copy, "Enter")]);
+        app.update(gpui_kit::component::init);
+        let mut view = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let settings = cx.new(|cx| {
+                SettingsView::new(services.settings_snapshot(), services.clone(), window, cx)
+            });
+            view = Some(settings.clone());
+            Root::new(settings, window, cx)
+        });
+        let view = view.unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.apply_shortcut(Recording::Setting(save), "Enter".into(), window, cx);
+            })
+        });
+        receive_save(&view, cx, || events.try_recv().ok());
+        let stored = || {
+            rotor_common::ConfigService::load_from(profile.path())
+                .unwrap()
+                .snapshot()
+        };
+        assert_eq!(services.settings_snapshot()[save], "S");
+        assert_eq!(stored()[save], "S");
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                assert!(view.autosave.failed(save));
+                assert_eq!(view.autosave.value(save), "Enter");
+                view.apply_shortcut(Recording::Setting(copy), "F9".into(), window, cx);
+            })
+        });
+        receive_save(&view, cx, || events.try_recv().ok());
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.observe_all_fields(true, window, cx))
+        });
+        receive_save(&view, cx, || events.try_recv().ok());
+        view.read_with(cx, |view, _| {
+            assert!(!view.autosave.has_failures());
+            assert_eq!(view.config[save], "Enter");
+            assert_eq!(view.config[copy], "F9");
+            assert_eq!(stored()[save], "Enter");
+            assert!(Arc::ptr_eq(&view.config, &services.settings_snapshot()));
+        });
+        services.shutdown();
+    }
+
+    #[gpui::test]
     fn disabled_shortcuts_keep_their_binding_and_can_be_edited_before_enabling(
         app: &mut gpui::TestAppContext,
     ) {
@@ -654,7 +689,7 @@ mod tests {
         let (_, cx) = app.add_window_view(|window, cx| {
             let settings = cx.new(|cx| {
                 let mut settings =
-                    SettingsView::new(services.settings(), services.clone(), window, cx);
+                    SettingsView::new(services.settings_snapshot(), services.clone(), window, cx);
                 settings.section = Section::Pin;
                 settings
             });
@@ -680,7 +715,7 @@ mod tests {
             cx.simulate_click(button.center(), Default::default());
             cx.simulate_keystrokes(keys);
             receive_save(&view, cx, || events.try_recv().ok());
-            let saved = ConfigService::load_from(profile.path()).unwrap().get_all();
+            let saved = ConfigService::load_from(profile.path()).unwrap().snapshot();
             assert_eq!(shortcut_enabled(&saved, key), enabled);
             assert_eq!(saved[key], binding);
         }
@@ -702,8 +737,9 @@ mod tests {
         app.update(gpui_kit::component::init);
         let mut view = None;
         let (_, cx) = app.add_window_view(|window, cx| {
-            let settings =
-                cx.new(|cx| SettingsView::new(services.settings(), services.clone(), window, cx));
+            let settings = cx.new(|cx| {
+                SettingsView::new(services.settings_snapshot(), services.clone(), window, cx)
+            });
             view = Some(settings.clone());
             Root::new(settings, window, cx)
         });
@@ -740,7 +776,7 @@ mod tests {
             assert!(!view.manual_failed);
         });
         assert!(services.finish_shutdown().settings_drained);
-        let saved = ConfigService::load_from(profile.path()).unwrap().get_all();
+        let saved = ConfigService::load_from(profile.path()).unwrap().snapshot();
         assert_eq!(saved["shortcut_pinwin_close"], "Escape");
         assert_eq!(saved["shortcut_search"], "");
         actions[0].enabled = false;

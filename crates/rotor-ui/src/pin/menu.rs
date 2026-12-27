@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::native_menu::NativeMenu;
+use rotor_common::shortcuts;
 
 actions!(pin_menu, [Annotate, Ocr, Minimize, Save, Close, Copy]);
 
@@ -13,7 +14,19 @@ pub(super) enum Command {
     Copy,
 }
 
-const COMMANDS: [Command; 6] = [
+impl Command {
+    pub(super) fn shortcut(self) -> Option<shortcuts::ShortcutSetting> {
+        match self {
+            Self::Save => Some(shortcuts::PIN_SAVE),
+            Self::Copy => Some(shortcuts::PIN_COPY),
+            Self::Close => Some(shortcuts::PIN_CLOSE),
+            Self::Minimize => Some(shortcuts::PIN_MINIMIZE),
+            Self::Annotate | Self::Ocr => None,
+        }
+    }
+}
+
+pub(super) const COMMANDS: [Command; 6] = [
     Command::Annotate,
     Command::Ocr,
     Command::Minimize,
@@ -46,40 +59,23 @@ fn layout(available: f32) -> (usize, f32) {
 
 impl PinView {
     fn command_info(&self, command: Command) -> (&'static str, toolbar::Glyph, String) {
-        let (id, glyph, label, shortcut) = match command {
+        let (id, glyph, label) = match command {
             Command::Annotate => (
                 "pin-annotate",
                 toolbar::Glyph::Pen,
                 self.t("标注", "Annotate"),
-                "",
             ),
-            Command::Ocr => ("pin-ocr", toolbar::Glyph::Ocr, "OCR", ""),
+            Command::Ocr => ("pin-ocr", toolbar::Glyph::Ocr, "OCR"),
             Command::Minimize => (
                 "pin-minimize",
                 toolbar::Glyph::Minimize,
                 self.t("最小化", "Minimize"),
-                "shortcut_pinwin_hide",
             ),
-            Command::Save => (
-                "pin-save",
-                toolbar::Glyph::Save,
-                self.t("保存", "Save"),
-                "shortcut_pinwin_save",
-            ),
-            Command::Close => (
-                "pin-close",
-                toolbar::Glyph::Close,
-                self.t("关闭", "Close"),
-                "shortcut_pinwin_close",
-            ),
-            Command::Copy => (
-                "pin-copy",
-                toolbar::Glyph::Copy,
-                self.t("复制", "Copy"),
-                "shortcut_pinwin_copy",
-            ),
+            Command::Save => ("pin-save", toolbar::Glyph::Save, self.t("保存", "Save")),
+            Command::Close => ("pin-close", toolbar::Glyph::Close, self.t("关闭", "Close")),
+            Command::Copy => ("pin-copy", toolbar::Glyph::Copy, self.t("复制", "Copy")),
         };
-        (id, glyph, self.shortcut_hint(label, shortcut))
+        (id, glyph, self.shortcut_hint(label, command.shortcut()))
     }
 
     fn command_disabled(&self, command: Command) -> bool {
@@ -231,6 +227,22 @@ mod tests {
         cx.update(|window, cx| window.dispatch_action(Box::new(super::Minimize), cx));
         cx.run_until_parked();
         pin.read_with(cx, |pin, _| assert!(!pin.record.minimized));
+    }
+
+    #[test]
+    fn every_pin_shortcut_has_one_matching_menu_command() {
+        let mut actual: Vec<_> = super::COMMANDS
+            .into_iter()
+            .filter_map(super::Command::shortcut)
+            .map(|setting| setting.key)
+            .collect();
+        let mut expected: Vec<_> = super::shortcuts::PIN
+            .iter()
+            .map(|setting| setting.key)
+            .collect();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
     }
 
     #[test]

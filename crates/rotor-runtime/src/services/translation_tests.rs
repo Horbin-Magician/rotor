@@ -95,7 +95,7 @@ impl FixtureServer {
         text: &str,
     ) -> (OperationId, PendingRequest) {
         let id = services.translate(text.into()).unwrap();
-        assert!(matches!(receive(services, events),
+        assert!(matches!(next_event(services, events),
             RuntimeEvent::Translation { id: actual, event: TranslateStreamEvent::Started { text: input, .. } }
             if actual == id && input == text
         ));
@@ -116,22 +116,8 @@ fn isolated_services(url: &str) -> (tempfile::TempDir, Services, Receiver<Runtim
             ("ai_custom_model".into(), "fixture".into()),
         ])
         .unwrap();
-    let (services, events) = Services::new(
-        Arc::new(Mutex::new(config)),
-        None,
-        ServiceOptions { index_files: false },
-    )
-    .unwrap();
+    let (services, events) = test_services(config);
     (directory, services, events)
-}
-
-fn receive(services: &Services, events: &Receiver<RuntimeEvent>) -> RuntimeEvent {
-    services.runtime().block_on(async {
-        tokio::time::timeout(Duration::from_secs(5), events.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    })
 }
 
 #[test]
@@ -144,11 +130,11 @@ fn superseding_and_cancelling_http_requests_preserves_the_newest_identity() {
     services.cancel_translation_request(old);
     first.response.send(("200 OK", "obsolete")).unwrap();
     second.response.send(("200 OK", "最新结果")).unwrap();
-    assert!(matches!(receive(&services, &events),
+    assert!(matches!(next_event(&services, &events),
         RuntimeEvent::Translation { id, event: TranslateStreamEvent::Delta { content } }
         if id == new && content == "最新结果"
     ));
-    match receive(&services, &events) {
+    match next_event(&services, &events) {
         RuntimeEvent::TranslationFinished { id, result } => {
             assert_eq!(id, new);
             assert_eq!(result.unwrap().translated, "最新结果");
@@ -177,7 +163,7 @@ fn http_failure_is_delivered_as_error_with_the_active_request_id() {
         .response
         .send(("503 Service Unavailable", r#"{"error":"fixture only"}"#))
         .unwrap();
-    match receive(&services, &events) {
+    match next_event(&services, &events) {
         RuntimeEvent::TranslationFinished { id, result } => {
             assert_eq!(id, expected);
             assert!(result.unwrap_err().contains("503"));

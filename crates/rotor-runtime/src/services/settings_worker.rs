@@ -14,12 +14,8 @@ use tokio::sync::oneshot;
 pub(super) const COORDINATION_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) enum SettingsCommand {
-    Save {
-        id: OperationId,
-        changes: Vec<(String, String)>,
-    },
+    Save(SettingsPatch),
     Coalesced(Arc<Mutex<Option<SettingsPatch>>>),
-    Flush(oneshot::Sender<()>),
 }
 
 pub(super) struct SettingsPatch {
@@ -50,137 +46,115 @@ pub(super) async fn settings_loop(
     coordinate_shortcuts: Arc<AtomicBool>,
 ) {
     while let Ok(command) = receiver.recv().await {
-        let command = match command {
+        let SettingsPatch { id, mut changes } = match command {
+            SettingsCommand::Save(patch) => patch,
             SettingsCommand::Coalesced(batch) => {
                 let Some(patch) = lock(&batch).take() else {
                     continue;
                 };
-                SettingsCommand::Save {
-                    id: patch.id,
-                    changes: patch.changes,
-                }
+                patch
             }
-            other => other,
         };
-        match command {
-            SettingsCommand::Save { id, mut changes } => {
-                let snapshot = lock(&published).clone();
-                let candidate = match normalize_shortcut_changes(&mut changes, &snapshot) {
-                    Ok(candidate) => {
-                        candidate.filter(|_| coordinate_shortcuts.load(Ordering::Acquire))
-                    }
-                    Err(error) => {
-                        let _ = events
-                            .send(RuntimeEvent::SettingsSaved {
-                                id,
-                                result: Err(error),
-                            })
-                            .await;
-                        continue;
-                    }
-                };
-                let coordinated = candidate.is_some();
-                if let Some(candidate) = candidate {
-                    let (reply, response) = oneshot::channel();
-                    let result = if events
-                        .send(RuntimeEvent::SettingsCoordination(
-                            SettingsCoordination::Prepare {
-                                id,
-                                candidate,
-                                reply,
-                            },
-                        ))
-                        .await
-                        .is_ok()
-                    {
-                        await_coordination(response, "preparation", &events).await
-                    } else if !coordinate_shortcuts.load(Ordering::Acquire) {
-                        Ok(false)
-                    } else {
-                        Err("Shortcut coordinator is unavailable".into())
-                    };
-                    if let Err(error) = result {
-                        let _ = events
-                            .send(RuntimeEvent::SettingsSaved {
-                                id,
-                                result: Err(error),
-                            })
-                            .await;
-                        continue;
-                    }
-                }
-                let config = config.clone();
-                let mut result = tokio::task::spawn_blocking(move || {
-                    let mut config = lock(&config);
-                    config
-                        .set_many(changes)
-                        .map_err(|error| error.to_string())?;
-                    Ok(Arc::new(config.get_all()))
-                })
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result);
-                if let Ok(snapshot) = &result {
-                    *lock(&published) = snapshot.clone();
-                }
-                let mut reconcile = None;
-                if coordinated && coordinate_shortcuts.load(Ordering::Acquire) {
-                    let (reply, response) = oneshot::channel();
-                    let finished = if events
-                        .send(RuntimeEvent::SettingsCoordination(
-                            SettingsCoordination::Finish {
-                                id,
-                                committed: result.is_ok(),
-                                reply,
-                            },
-                        ))
-                        .await
-                        .is_ok()
-                    {
-                        await_coordination(response, "completion", &events).await
-                    } else if !coordinate_shortcuts.load(Ordering::Acquire) {
-                        Ok(false)
-                    } else {
-                        Err("Shortcut coordinator is unavailable".into())
-                    };
-                    match (finished, &result) {
-                        (Ok(true), _) => {}
-                        (outcome, Ok(config)) => {
-                            let reason = outcome
-                                .err()
-                                .unwrap_or_else(|| "Shortcut registration not confirmed".into());
-                            reconcile = Some(RuntimeEvent::ShortcutSyncNeeded {
-                                id,
-                                config: config.clone(),
-                                reason,
-                            });
-                        }
-                        (Err(error), Err(original)) => result = Err(format!("{original}; {error}")),
-                        _ => {}
-                    }
-                }
+        let snapshot = lock(&published).clone();
+        let candidate = match normalize_shortcut_changes(&mut changes, &snapshot) {
+            Ok(candidate) => candidate.filter(|_| coordinate_shortcuts.load(Ordering::Acquire)),
+            Err(error) => {
                 let _ = events
-                    .send(RuntimeEvent::SettingsSaved { id, result })
+                    .send(RuntimeEvent::SettingsSaved {
+                        id,
+                        result: Err(error),
+                    })
                     .await;
-                if let Some(event) = reconcile {
-                    let _ = events.send(event).await;
+                continue;
+            }
+        };
+        let coordinated = candidate.is_some();
+        if let Some(candidate) = candidate {
+            let result = coordinate(&events, &coordinate_shortcuts, "preparation", |reply| {
+                SettingsCoordination::Prepare {
+                    id,
+                    candidate,
+                    reply,
                 }
+            })
+            .await;
+            if let Err(error) = result {
+                let _ = events
+                    .send(RuntimeEvent::SettingsSaved {
+                        id,
+                        result: Err(error),
+                    })
+                    .await;
+                continue;
             }
-            SettingsCommand::Flush(sender) => {
-                let _ = sender.send(());
+        }
+        let config = config.clone();
+        let mut result = tokio::task::spawn_blocking(move || {
+            lock(&config)
+                .set_many(changes)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+        if let Ok(snapshot) = &result {
+            *lock(&published) = snapshot.clone();
+        }
+        let mut reconcile = None;
+        if coordinated && coordinate_shortcuts.load(Ordering::Acquire) {
+            let finished = coordinate(&events, &coordinate_shortcuts, "completion", |reply| {
+                SettingsCoordination::Finish {
+                    id,
+                    committed: result.is_ok(),
+                    reply,
+                }
+            })
+            .await;
+            match (finished, &result) {
+                (Ok(true), _) => {}
+                (outcome, Ok(config)) => {
+                    let reason = outcome
+                        .err()
+                        .unwrap_or_else(|| "Shortcut registration not confirmed".into());
+                    reconcile = Some(RuntimeEvent::ShortcutSyncNeeded {
+                        id,
+                        config: config.clone(),
+                        reason,
+                    });
+                }
+                (Err(error), Err(original)) => result = Err(format!("{original}; {error}")),
+                _ => {}
             }
-            SettingsCommand::Coalesced(_) => unreachable!("coalesced write was resolved above"),
+        }
+        let _ = events
+            .send(RuntimeEvent::SettingsSaved { id, result })
+            .await;
+        if let Some(event) = reconcile {
+            let _ = events.send(event).await;
         }
     }
 }
 
 /// An unresponsive shell must not stall every later accepted write, so after
 /// the timeout the write proceeds as if the shell had not coordinated it.
-async fn await_coordination(
-    response: oneshot::Receiver<Result<(), String>>,
-    stage: &str,
+async fn coordinate(
     events: &Sender<RuntimeEvent>,
+    enabled: &AtomicBool,
+    stage: &str,
+    request: impl FnOnce(oneshot::Sender<Result<(), String>>) -> SettingsCoordination,
 ) -> Result<bool, String> {
+    let (reply, response) = oneshot::channel();
+    if events
+        .send(RuntimeEvent::SettingsCoordination(request(reply)))
+        .await
+        .is_err()
+    {
+        return if enabled.load(Ordering::Acquire) {
+            Err("Shortcut coordinator is unavailable".into())
+        } else {
+            Ok(false)
+        };
+    }
     tokio::select! {
         biased;
         reply = response => match reply {
@@ -203,6 +177,7 @@ pub(super) fn normalize_shortcut_changes(
     config: &Config,
 ) -> Result<Option<Config>, String> {
     use crate::shortcuts::{bindings, validate_modifier_scopes, validate_pin_shortcuts, Shortcut};
+    use rotor_common::shortcuts;
     let chinese = config.locale().is_chinese();
     let mut pin_changed = false;
     let mut global_changed = false;
@@ -217,18 +192,10 @@ pub(super) fn normalize_shortcut_changes(
         }
         let flag = key.strip_suffix("_enabled");
         let setting = flag.unwrap_or(key);
-        let (zh, en) = match setting {
-            "shortcut_search" => ("搜索快捷键", "Search shortcut"),
-            "shortcut_screenshot" => ("截图快捷键", "Screenshot shortcut"),
-            "shortcut_translate_select" => ("划词翻译快捷键", "Selection translation shortcut"),
-            "shortcut_translate_input" => ("输入翻译快捷键", "Input translation shortcut"),
-            "shortcut_pinwin_save" => ("贴图保存", "Save pinned image"),
-            "shortcut_pinwin_close" => ("贴图关闭", "Close pinned image"),
-            "shortcut_pinwin_copy" => ("贴图复制", "Copy pinned image"),
-            "shortcut_pinwin_hide" => ("贴图最小化", "Minimize pinned image"),
-            _ => continue,
+        let Some(field) = shortcuts::all().find(|field| field.key == setting) else {
+            continue;
         };
-        if setting.starts_with("shortcut_pinwin_") {
+        if shortcuts::is_pin(setting) {
             pin_changed = true;
         } else {
             global_changed = true;
@@ -244,9 +211,9 @@ pub(super) fn normalize_shortcut_changes(
         }
         let shortcut = normalized.parse::<Shortcut>().map_err(|_| {
             if chinese {
-                format!("“{zh}”格式不正确，请重新录制或输入完整按键组合。")
+                format!("“{}”格式不正确，请重新录制或输入完整按键组合。", field.zh)
             } else {
-                format!("Invalid shortcut for “{en}”. Record it again or enter a complete key combination.")
+                format!("Invalid shortcut for “{}”. Record it again or enter a complete key combination.", field.en)
             }
         })?;
         *value = match shortcut {

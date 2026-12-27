@@ -21,9 +21,6 @@ impl Services {
         self.updates.cancel_check();
     }
 
-    pub fn settings(&self) -> Config {
-        self.settings_snapshot().as_ref().clone()
-    }
     pub fn settings_snapshot(&self) -> Arc<Config> {
         lock(&self.published_config).clone()
     }
@@ -102,22 +99,26 @@ impl Services {
     pub fn set_shortcut_recording(&self, recording: bool) {
         self.shortcut_recording.set(recording);
     }
-    pub fn is_shortcut_recording(&self) -> bool {
-        self.shortcut_recording.active()
-    }
     pub fn quick_actions(&self) -> Result<Vec<crate::QuickAction>, String> {
         crate::quick::actions_from_config(&self.settings_snapshot())
     }
-    pub fn save_quick_actions(
+    /// The editor waits for its previous receipt before flushing another draft.
+    /// An unchanged draft needs neither a write nor a new operation ID.
+    pub fn save_quick_actions_if_changed(
         &self,
         actions: Vec<crate::QuickAction>,
-    ) -> Result<OperationId, String> {
+    ) -> Result<Option<OperationId>, String> {
+        self.ensure_running()?;
         let actions =
             crate::quick::normalize_actions(actions).map_err(|error| error.to_string())?;
+        if self.quick_actions().as_ref() == Ok(&actions) {
+            return Ok(None);
+        }
         self.save_settings(vec![(
-            "quick_actions".into(),
+            rotor_common::settings::keys::QUICK_ACTIONS.into(),
             serde_json::to_string(&actions).map_err(|error| error.to_string())?,
         )])
+        .map(Some)
     }
     pub fn run_quick_action(&self, action_id: String) -> Result<OperationId, String> {
         let action = self

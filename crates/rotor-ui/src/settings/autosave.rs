@@ -52,21 +52,21 @@ impl FieldSaves {
                 .collect(),
         }
     }
+    pub fn value(&self, key: &str) -> &str {
+        &self.fields[key].observed
+    }
     pub fn observe(
         &mut self,
         key: &'static str,
         value: &str,
         composing: bool,
-        focused: bool,
         force: bool,
     ) -> bool {
         let Some(edit) = self.fields.get_mut(key) else {
             return false;
         };
         edit.composing = composing;
-        // Shortcut text is a complete chord on Enter/blur, while the recorder
-        // supplies a complete chord directly. Never persist an IME preedit.
-        if composing || (!force && focused && key.starts_with("shortcut_")) {
+        if composing {
             return false;
         }
         if edit.observed == value && !(force && edit.failed) {
@@ -171,27 +171,33 @@ mod tests {
     #[test]
     fn composition_is_not_saved_but_unmarking_the_same_text_is_observed() {
         let mut fields = fields();
-        assert!(!fields.observe("text", "中文", true, true, false));
+        assert!(!fields.observe("text", "中文", true, false));
         assert!(fields.has_composition());
-        assert!(fields.observe("text", "中文", false, true, false));
+        assert!(fields.observe("text", "中文", false, false));
         assert!(!fields.has_composition());
-        assert!(!fields.observe("text", "中文", false, true, false));
+        assert!(!fields.observe("text", "中文", false, false));
     }
     #[test]
-    fn shortcut_text_waits_for_a_complete_chord() {
+    fn failed_recording_keeps_its_draft_until_retry_and_normalization() {
         let mut fields = fields();
-        assert!(!fields.observe("shortcut_search", "Ctrl+", false, true, false));
-        assert!(fields.observe("shortcut_search", "Ctrl+G", false, false, false));
-        assert!(fields.observe("shortcut_search", "Ctrl+H", false, true, true));
-        assert!(!fields.observe("shortcut_search", "候选", true, true, true));
+        let key = "shortcut_search";
+        assert!(fields.observe(key, "Ctrl+G", false, true));
+        fields.accepted(key, "Ctrl+G", OperationId(1));
+        fields.finish(OperationId(1), false);
+        assert_eq!(fields.value(key), "Ctrl+G");
+        assert!(fields.observe(key, "Ctrl+G", false, true));
+        fields.accepted(key, "Ctrl+G", OperationId(2));
+        assert!(fields.finish(OperationId(2), true).current);
+        fields.normalized(key, "control+KeyG".into());
+        assert_eq!(fields.value(key), "control+KeyG");
     }
     #[test]
     fn shared_batch_receipt_only_finishes_fields_without_newer_submissions() {
         let mut fields = fields();
-        fields.observe("text", "first", false, true, false);
+        fields.observe("text", "first", false, false);
         fields.accepted("text", "first", OperationId(1));
         fields.accepted("other", "second field", OperationId(1));
-        fields.observe("text", "newer", false, true, false);
+        fields.observe("text", "newer", false, false);
         fields.accepted("text", "newer", OperationId(2));
         let receipt = fields.finish(OperationId(1), true);
         assert_eq!(receipt.saved.len(), 1);
@@ -207,12 +213,12 @@ mod tests {
     fn old_success_cannot_erase_a_rejected_newer_edit_or_retry_it_forever() {
         let mut fields = fields();
         fields.accepted("text", "first", OperationId(1));
-        fields.observe("text", "newer", false, true, false);
+        fields.observe("text", "newer", false, false);
         fields.rejected("text");
         assert!(!fields.finish(OperationId(1), true).current);
         assert!(fields.has_failures());
-        assert!(!fields.observe("text", "newer", false, true, false));
-        assert!(fields.observe("text", "newer", false, true, true));
+        assert!(!fields.observe("text", "newer", false, false));
+        assert!(fields.observe("text", "newer", false, true));
         fields.accepted("text", "newer", OperationId(2));
         assert!(!fields.has_failures());
         assert!(fields.finish(OperationId(2), false).current);
@@ -224,7 +230,7 @@ mod tests {
         fields.accepted("text", " raw ", OperationId(1));
         fields.finish(OperationId(1), true);
         fields.normalized("text", "raw".into());
-        assert!(!fields.observe("text", "raw", false, true, false));
+        assert!(!fields.observe("text", "raw", false, false));
     }
 
     #[test]
@@ -234,7 +240,7 @@ mod tests {
         fields.rejected_value("text", "explicit newer");
         assert!(!fields.finish(OperationId(1), true).current);
         assert!(fields.has_failures());
-        assert!(!fields.observe("text", "explicit newer", false, true, false));
+        assert!(!fields.observe("text", "explicit newer", false, false));
     }
 
     #[test]
@@ -244,7 +250,7 @@ mod tests {
         assert_eq!(fields.close_state(false, false), CloseState::Waiting);
         fields.finish(OperationId(1), false);
         assert_eq!(fields.close_state(false, false), CloseState::Failed);
-        fields.observe("text", "draft", false, false, true);
+        fields.observe("text", "draft", false, true);
         fields.accepted("text", "draft", OperationId(2));
         assert_eq!(fields.close_state(false, false), CloseState::Waiting);
         fields.finish(OperationId(2), true);

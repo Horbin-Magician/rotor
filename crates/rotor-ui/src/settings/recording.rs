@@ -48,8 +48,7 @@ impl SettingsView {
         if self.controls_locked() {
             return;
         }
-        let global =
-            !matches!(&target, Recording::Setting(key) if key.starts_with("shortcut_pinwin_"));
+        let global = !target.is_pin();
         self.recorder = Recorder::default();
         self.recording = Some(target);
         self.services.set_shortcut_recording(true);
@@ -106,8 +105,7 @@ impl SettingsView {
             self.cancel_recording(cx);
             return;
         }
-        let local =
-            matches!(target, Recording::Setting(key) if key.starts_with("shortcut_pinwin_"));
+        let local = target.is_pin();
         let second = matches!(self.recorder.first, Some((Shortcut::Chord(_), ..)));
         match recorded_key(&event.keystroke, local || second) {
             Ok(Some(key)) => self.record_stroke(Shortcut::Chord(key), false, window, cx),

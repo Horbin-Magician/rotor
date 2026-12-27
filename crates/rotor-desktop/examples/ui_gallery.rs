@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use rotor_common::{ConfigService, ResourceLocator};
 use rotor_runtime::{ServiceOptions, Services};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 enum Preview {
     Search(WeakEntity<rotor_ui::SearchView>),
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
     )?;
     let (services, events) = Services::new(
-        Arc::new(Mutex::new(config)),
+        config,
         Some(resources),
         ServiceOptions { index_files: false },
     )?;

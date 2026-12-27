@@ -7,7 +7,7 @@ impl Services {
         self.ensure_running()?;
         let id = next_operation();
         self.settings
-            .try_send(SettingsCommand::Save { id, changes })
+            .try_send(SettingsCommand::Save(SettingsPatch { id, changes }))
             .map_err(|_| "configuration queue is busy or closed".to_string())?;
         // Later automatic edits must queue after this explicit transaction.
         *tail = None;
@@ -40,17 +40,5 @@ impl Services {
             .map_err(|_| "configuration queue is busy or closed".to_string())?;
         *tail = Some(Arc::downgrade(&batch));
         Ok(id)
-    }
-
-    pub async fn flush_settings(&self) -> Result<(), String> {
-        *lock(&self.settings_tail) = None;
-        let (sender, receiver) = oneshot::channel();
-        self.settings
-            .send(SettingsCommand::Flush(sender))
-            .await
-            .map_err(|_| "configuration queue is closed".to_string())?;
-        receiver
-            .await
-            .map_err(|_| "configuration worker stopped".to_string())
     }
 }

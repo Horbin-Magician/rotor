@@ -63,7 +63,7 @@ fn run(args: &cli::Arguments) -> Result<(), Box<dyn Error>> {
         println!(
             "Configuration loaded from {} ({} keys)",
             directory.display(),
-            service.get_all().len()
+            service.snapshot().len()
         );
         return Ok(());
     }
@@ -108,7 +108,7 @@ fn run(args: &cli::Arguments) -> Result<(), Box<dyn Error>> {
     let _instance = instance;
     rotor_common::persistence::cleanup_profile_temporaries(directory);
     let (services, events) = Services::new(
-        Arc::new(std::sync::Mutex::new(config)),
+        config,
         resources,
         ServiceOptions {
             index_files: !args.has("--no-index"),

@@ -84,7 +84,7 @@ impl SettingsView {
                         menu = menu.item(PopupMenuItem::new(label).checked(checked).on_click(
                             move |_, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
-                                    this.save(vec![(key.into(), value.into())], cx);
+                                    this.save(key, value.into(), cx);
                                 });
                             },
                         ));
@@ -100,9 +100,13 @@ impl SettingsView {
         })
     }
 
-    pub(super) fn shortcut_field(&self, field: &Field, cx: &mut Context<Self>) -> Div {
+    pub(super) fn shortcut_field(
+        &self,
+        field: &shortcuts::ShortcutSetting,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let key = field.key;
-        let label = self.t(field.label.0, field.label.1);
+        let label = self.t(field.zh, field.en);
         let label: SharedString = if shortcut_enabled(&self.config, key) {
             label.into()
         } else {
@@ -114,7 +118,7 @@ impl SettingsView {
                 key,
                 &label,
                 Recording::Setting(key),
-                &field.state.read(cx).value(),
+                self.autosave.value(key),
                 cx,
             ),
         )
@@ -134,8 +138,7 @@ impl SettingsView {
         value: &str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let local =
-            matches!(&target, Recording::Setting(key) if key.starts_with("shortcut_pinwin_"));
+        let local = target.is_pin();
         let development = self.development_shortcuts && !local;
         let empty = value.trim().is_empty();
         let recording = self.recording.as_ref() == Some(&target);
@@ -249,7 +252,7 @@ impl SettingsView {
                             this.apply_shortcut(target.clone(), value.to_owned(), window, cx)
                         }
                         SetEnabled { key, enabled } => {
-                            this.save(vec![(format!("{key}_enabled"), enabled.to_string())], cx);
+                            this.save(&format!("{key}_enabled"), enabled.to_string(), cx);
                         }
                     }
                 }
@@ -292,7 +295,7 @@ impl SettingsView {
                     .checked(self.config.get(key).is_some_and(|value| value == "true"))
                     .disabled(self.controls_locked())
                     .on_click(cx.listener(move |this, enabled: &bool, _, cx| {
-                        this.save(vec![(key.into(), enabled.to_string())], cx);
+                        this.save(key, enabled.to_string(), cx);
                     })),
             )),
         )

@@ -61,13 +61,8 @@ mod tests {
     fn chat_reports_configuration_errors_with_identity_without_saving() {
         let directory = tempfile::tempdir().unwrap();
         let config = ConfigService::load_from(directory.path()).unwrap();
-        let (services, events) = Services::new(
-            Arc::new(Mutex::new(config)),
-            None,
-            ServiceOptions { index_files: false },
-        )
-        .unwrap();
-        let saved = services.settings();
+        let (services, events) = test_services(config);
+        let saved = services.settings_snapshot();
         assert!(services.chat(vec![]).is_err());
         let id = services
             .chat(vec![ChatMessage {
@@ -77,12 +72,7 @@ mod tests {
             .unwrap();
         // A closing, older window cannot cancel this request.
         services.cancel_chat(Some(OperationId(id.0 + 1)));
-        let event = services.runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), events.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        });
+        let event = next_event(&services, &events);
         match event {
             RuntimeEvent::ChatFinished { id: actual, result } => {
                 assert_eq!(id, actual);
@@ -90,7 +80,7 @@ mod tests {
             }
             _ => panic!("expected chat result"),
         }
-        assert_eq!(services.settings(), saved);
+        assert_eq!(services.settings_snapshot(), saved);
         assert!(!directory.path().join("config.toml").exists());
         services.shutdown();
     }

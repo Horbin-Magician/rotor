@@ -15,8 +15,9 @@ fn settings_pages_render_with_windows_main_thread_stack() {
             cx.update(gpui_kit::component::init);
             let mut settings = None;
             let (_, cx) = cx.add_window_view(|window, cx| {
-                let view = cx
-                    .new(|cx| SettingsView::new(services.settings(), services.clone(), window, cx));
+                let view = cx.new(|cx| {
+                    SettingsView::new(services.settings_snapshot(), services.clone(), window, cx)
+                });
                 settings = Some(view.clone());
                 Root::new(view, window, cx)
             });
@@ -71,9 +72,11 @@ fn settings_pages_render_with_windows_main_thread_stack() {
                 }
             }
             for provider in rotor_common::ai_provider::PROVIDERS {
+                let provider = provider.id;
                 view.update(cx, |view, cx| {
                     view.section = Section::AiProvider;
-                    view.config.insert("ai_provider".into(), (*provider).into());
+                    std::sync::Arc::make_mut(&mut view.config)
+                        .insert("ai_provider".into(), provider.into());
                     let visible: Vec<_> = view
                         .fields
                         .iter()
@@ -93,7 +96,7 @@ fn settings_pages_render_with_windows_main_thread_stack() {
             for engine in ["google", "ai", "deepseek", "custom"] {
                 view.update(cx, |view, cx| {
                     view.section = Section::Translation;
-                    view.config
+                    std::sync::Arc::make_mut(&mut view.config)
                         .insert("translator_engine".into(), engine.into());
                     cx.notify();
                 });

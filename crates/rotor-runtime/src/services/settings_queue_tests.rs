@@ -12,8 +12,25 @@ fn setup() -> (
         ConfigService::load_from(directory.path()).unwrap(),
     ));
     let (services, events) =
-        Services::new(config.clone(), None, ServiceOptions { index_files: false }).unwrap();
+        Services::with_config_store(config.clone(), None, ServiceOptions { index_files: false })
+            .unwrap();
     (directory, config, services, events)
+}
+
+fn assert_last_receipt(
+    services: &Services,
+    events: &Receiver<RuntimeEvent>,
+    count: usize,
+    last: OperationId,
+) {
+    for index in 1..=count {
+        let RuntimeEvent::SettingsSaved { id, result: Ok(_) } = next_event(services, events) else {
+            panic!("expected a successful settings receipt");
+        };
+        if index == count {
+            assert_eq!(id, last);
+        }
+    }
 }
 
 fn patch(value: &str) -> Vec<(String, String)> {
@@ -64,7 +81,7 @@ fn pin_shortcuts_validate_the_final_local_scope_only() {
 #[test]
 fn modifier_taps_cannot_run_a_global_and_pin_action_on_the_same_release() {
     let (_directory, _config, services, _events) = setup();
-    let mut config = services.settings();
+    let mut config = services.settings_snapshot().as_ref().clone();
     config.insert("shortcut_search".into(), "Ctrl Ctrl".into());
     let mut pin = [("shortcut_pinwin_save".into(), "Control".into())];
     assert!(normalize_shortcut_changes(&mut pin, &config).is_err());
@@ -128,8 +145,8 @@ fn global_shortcut_validation_precedes_coordination_and_disk_writes() {
     assert_eq!(
         ConfigService::load_from(directory.path())
             .unwrap()
-            .get_all(),
-        *before
+            .snapshot(),
+        before
     );
 }
 
@@ -164,13 +181,13 @@ fn unrelated_changes_ignore_invalid_global_shortcuts_and_preserve_unknown_keys()
 #[test]
 fn disabled_shortcuts_retain_invalid_or_conflicting_bindings_until_reenabled() {
     let (_directory, _config, services, events) = setup();
-    let original = services.settings();
+    let original = services.settings_snapshot();
     for (key, other, global) in [
         ("shortcut_search", "shortcut_screenshot", true),
         ("shortcut_pinwin_save", "shortcut_pinwin_copy", false),
     ] {
         let flag = format!("{key}_enabled");
-        let mut malformed = original.clone();
+        let mut malformed = original.as_ref().clone();
         malformed.insert(key.into(), "Ctrl+".into());
         let mut disable = [(flag.clone(), "false".into())];
         let candidate = normalize_shortcut_changes(&mut disable, &malformed).unwrap();
@@ -228,7 +245,7 @@ fn global_shortcut_toggle_alone_coordinates_registration_and_keeps_the_saved_key
     use crate::shortcuts::{bindings, ShortcutAction};
     let (directory, _config, services, events) = setup();
     services.coordinate_shortcuts();
-    let original = services.settings()["shortcut_search"].clone();
+    let original = services.settings_snapshot()["shortcut_search"].clone();
     for enabled in [false, true] {
         let id = services
             .save_settings(vec![(
@@ -268,7 +285,7 @@ fn global_shortcut_toggle_alone_coordinates_registration_and_keeps_the_saved_key
             RuntimeEvent::SettingsSaved { id: saved, result: Ok(_) } if saved == id));
         let stored = ConfigService::load_from(directory.path())
             .unwrap()
-            .get_all();
+            .snapshot();
         assert_eq!(stored["shortcut_search"], original);
         assert_eq!(stored["shortcut_search_enabled"], enabled.to_string());
     }
@@ -297,10 +314,6 @@ fn rapid_fields_share_one_receipt_and_keep_latest_values() {
         batch
     );
     drop(hold);
-    services
-        .runtime()
-        .block_on(services.flush_settings())
-        .unwrap();
     let receipts = [
         events.recv_blocking().unwrap(),
         events.recv_blocking().unwrap(),
@@ -314,8 +327,11 @@ fn rapid_fields_share_one_receipt_and_keep_latest_values() {
             _ => panic!("expected a settings receipt"),
         }
     }
-    assert_eq!(services.settings()["fixture_value"], "999");
-    assert_eq!(services.settings()["fixture_other"], "second field");
+    assert_eq!(services.settings_snapshot()["fixture_value"], "999");
+    assert_eq!(
+        services.settings_snapshot()["fixture_other"],
+        "second field"
+    );
     assert!(events.try_recv().is_err());
 }
 
@@ -331,10 +347,6 @@ fn explicit_save_separates_automatic_batches_in_submission_order() {
     let after = services.save_settings_coalesced(patch("after")).unwrap();
     assert_ne!(before, after);
     drop(hold);
-    services
-        .runtime()
-        .block_on(services.flush_settings())
-        .unwrap();
     let _gate = events.recv_blocking().unwrap();
     for (expected, value) in [(before, "before"), (manual, "manual"), (after, "after")] {
         match events.recv_blocking().unwrap() {
@@ -363,14 +375,14 @@ fn accepted_automatic_values_survive_service_shutdown_without_a_view() {
     assert_eq!(
         ConfigService::load_from(directory.path())
             .unwrap()
-            .get_all()["fixture_value"],
+            .snapshot()["fixture_value"],
         "last"
     );
 }
 
 #[test]
 fn rejected_merge_cannot_change_already_accepted_values() {
-    let (_directory, config, services, _events) = setup();
+    let (_directory, config, services, events) = setup();
     let hold = lock(&config);
     services
         .save_settings(vec![("fixture_gate".into(), "hold".into())])
@@ -392,18 +404,15 @@ fn rejected_merge_cannot_change_already_accepted_values() {
         batch
     );
     drop(hold);
-    services
-        .runtime()
-        .block_on(services.flush_settings())
-        .unwrap();
-    assert_eq!(services.settings()["fixture_0"], "accepted");
-    assert_eq!(services.settings()["fixture_1"], "replacement");
-    assert!(!services.settings().contains_key("overflow"));
+    assert_last_receipt(&services, &events, 2, batch);
+    assert_eq!(services.settings_snapshot()["fixture_0"], "accepted");
+    assert_eq!(services.settings_snapshot()["fixture_1"], "replacement");
+    assert!(!services.settings_snapshot().contains_key("overflow"));
 }
 
 #[test]
 fn a_full_queue_can_still_replace_its_automatic_tail() {
-    let (_directory, config, services, _events) = setup();
+    let (_directory, config, services, events) = setup();
     let hold = lock(&config);
     services
         .save_settings(vec![("fixture_gate".into(), "hold".into())])
@@ -428,18 +437,18 @@ fn a_full_queue_can_still_replace_its_automatic_tail() {
         last
     );
     drop(hold);
-    services
-        .runtime()
-        .block_on(services.flush_settings())
-        .unwrap();
-    assert_eq!(services.settings()["fixture_value"], "latest automatic");
+    assert_last_receipt(&services, &events, SETTINGS_CAPACITY + 1, last);
+    assert_eq!(
+        services.settings_snapshot()["fixture_value"],
+        "latest automatic"
+    );
 }
 
 #[test]
 fn automatic_shortcut_save_is_not_complete_until_the_ui_confirms_the_transaction() {
     let (_directory, _config, services, events) = setup();
     services.coordinate_shortcuts();
-    let old = services.settings()["shortcut_search"].clone();
+    let old = services.settings_snapshot()["shortcut_search"].clone();
     let id = services
         .save_settings_coalesced(vec![("shortcut_search".into(), "Ctrl+Shift+X".into())])
         .unwrap();
@@ -459,7 +468,7 @@ fn automatic_shortcut_save_is_not_complete_until_the_ui_confirms_the_transaction
         }) => {
             assert_eq!(received, id);
             assert_eq!(candidate["shortcut_search"], "Ctrl+Shift+X");
-            assert_eq!(services.settings()["shortcut_search"], old);
+            assert_eq!(services.settings_snapshot()["shortcut_search"], old);
             assert!(events.try_recv().is_err());
             reply.send(Ok(())).unwrap();
         }
@@ -557,7 +566,7 @@ fn unanswered_shortcut_preparation_times_out_and_still_writes_in_order() {
 #[test]
 fn local_shortcut_validation_is_atomic_and_allows_explicit_disabling() {
     let (_directory, _config, services, events) = setup();
-    let before = services.settings();
+    let before = services.settings_snapshot();
     services
         .save_settings_coalesced(vec![
             ("shortcut_pinwin_save".into(), "Ctrl+".into()),
@@ -576,7 +585,7 @@ fn local_shortcut_validation_is_atomic_and_allows_explicit_disabling() {
         receive(),
         RuntimeEvent::SettingsSaved { result: Err(_), .. }
     ));
-    assert_eq!(services.settings(), before);
+    assert_eq!(services.settings_snapshot(), before);
     services
         .save_settings_coalesced(vec![
             ("shortcut_pinwin_save".into(), "Enter S".into()),
@@ -587,7 +596,7 @@ fn local_shortcut_validation_is_atomic_and_allows_explicit_disabling() {
         receive(),
         RuntimeEvent::SettingsSaved { result: Err(_), .. }
     ));
-    assert_eq!(services.settings(), before);
+    assert_eq!(services.settings_snapshot(), before);
     for (value, expected) in [("  Ctrl+KeyS  ", "Ctrl+KeyS"), ("  ", "")] {
         services
             .save_settings_coalesced(vec![("shortcut_pinwin_save".into(), value.into())])
@@ -625,7 +634,7 @@ fn locked_config_rolls_back_an_automatic_batch_and_allows_retry_after_unlock() {
     ));
     let path = directory.path().join("config.toml");
     let before_bytes = fs::read(&path).unwrap();
-    let before = services.settings();
+    let before = services.settings_snapshot();
     // Permit reads but deny write/delete sharing, so the real Windows rename
     // fails after the temporary candidate has been written and flushed.
     let mut occupied = Some(
@@ -658,7 +667,7 @@ fn locked_config_rolls_back_an_automatic_batch_and_allows_retry_after_unlock() {
         };
         assert_eq!(received, id);
         assert_eq!(candidate["fixture_text"], "自动保存 中文");
-        assert_eq!(services.settings(), before);
+        assert_eq!(services.settings_snapshot(), before);
         reply.send(Ok(())).unwrap();
         let RuntimeEvent::SettingsCoordination(SettingsCoordination::Finish {
             id: received,
@@ -689,14 +698,14 @@ fn locked_config_rolls_back_an_automatic_batch_and_allows_retry_after_unlock() {
             assert_eq!(
                 ConfigService::load_from(directory.path())
                     .unwrap()
-                    .get_all(),
-                *saved
+                    .snapshot(),
+                saved
             );
         } else {
             assert!(result.is_err());
             assert_eq!(fs::read(&path).unwrap(), before_bytes);
-            assert_eq!(lock(&config).get_all(), before);
-            assert_eq!(services.settings(), before);
+            assert_eq!(lock(&config).snapshot(), before);
+            assert_eq!(services.settings_snapshot(), before);
             failed_id = Some(id);
         }
         assert!(fs::read_dir(directory.path()).unwrap().all(|entry| {
@@ -762,7 +771,7 @@ fn shutdown_drains_writes_behind_an_unanswered_shortcut() {
     let report = services.finish_shutdown();
     assert!(report.settings_drained && report.pins_drained);
     assert_eq!(services.finish_shutdown(), report);
-    let saved = ConfigService::load_from(dir.path()).unwrap().get_all();
+    let saved = ConfigService::load_from(dir.path()).unwrap().snapshot();
     assert_eq!(saved["shortcut_search"], "Ctrl+Shift+X");
     assert_eq!(saved["fixture_value"], "later");
 }

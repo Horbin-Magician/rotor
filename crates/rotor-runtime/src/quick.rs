@@ -23,16 +23,24 @@ fn default_enabled() -> bool {
     true
 }
 
-pub fn normalize_actions(actions: Vec<QuickAction>) -> Result<Vec<QuickAction>, QuickActionError> {
+pub fn normalize_actions(
+    mut actions: Vec<QuickAction>,
+) -> Result<Vec<QuickAction>, QuickActionError> {
     let mut ids = HashSet::new();
     let mut shortcuts = ShortcutSet::default();
-    let mut normalized = Vec::with_capacity(actions.len());
 
-    for mut action in actions {
-        action.id = action.id.trim().to_string();
-        action.name = action.name.trim().to_string();
-        action.shortcut = action.shortcut.trim().to_string();
-        action.command = action.command.trim().to_string();
+    for action in &mut actions {
+        for value in [
+            &mut action.id,
+            &mut action.name,
+            &mut action.shortcut,
+            &mut action.command,
+        ] {
+            let trimmed = value.trim();
+            if trimmed.len() != value.len() {
+                *value = trimmed.to_owned();
+            }
+        }
 
         if action.id.is_empty() {
             return Err(QuickActionError::InvalidAction(
@@ -51,7 +59,7 @@ pub fn normalize_actions(actions: Vec<QuickAction>) -> Result<Vec<QuickAction>, 
                 action.name
             )));
         }
-        if !ids.insert(action.id.clone()) {
+        if !ids.insert(action.id.as_str()) {
             return Err(QuickActionError::InvalidAction(format!(
                 "Duplicate quick action id `{}`",
                 action.id
@@ -70,23 +78,21 @@ pub fn normalize_actions(actions: Vec<QuickAction>) -> Result<Vec<QuickAction>, 
             if let Err(other) = shortcuts.insert(shortcut) {
                 return Err(if shortcut == other {
                     QuickActionError::DuplicateShortcut {
-                        id: action.id,
-                        shortcut: action.shortcut,
+                        id: action.id.clone(),
+                        shortcut: action.shortcut.clone(),
                     }
                 } else {
                     QuickActionError::InvalidShortcut {
-                        id: action.id,
-                        shortcut: action.shortcut,
+                        id: action.id.clone(),
+                        shortcut: action.shortcut.clone(),
                         message: format!("conflicts with shortcut “{other}”"),
                     }
                 });
             }
         }
-
-        normalized.push(action);
     }
 
-    Ok(normalized)
+    Ok(actions)
 }
 
 #[derive(Debug)]

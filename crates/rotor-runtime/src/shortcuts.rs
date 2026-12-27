@@ -3,7 +3,7 @@ mod shortcut;
 
 use global_hotkey::hotkey::HotKey;
 pub use matcher::{ShortcutMatch, ShortcutMatcher, DOUBLE_TAP_WINDOW, SEQUENCE_WINDOW};
-use rotor_common::{config::shortcut_enabled, Config, Settings};
+use rotor_common::{config::shortcut_enabled, shortcuts, Config, Settings};
 pub use rotor_platform::modifier_taps::MAX_HOLD;
 pub(crate) use shortcut::ShortcutSet;
 pub use shortcut::{Modifier, Shortcut};
@@ -33,13 +33,16 @@ pub fn bindings(config: &Config, development: bool) -> Result<Vec<ShortcutBindin
         });
     }
     let configured = [
-        ("shortcut_search", ShortcutAction::Search),
-        ("shortcut_screenshot", ShortcutAction::Capture),
+        (shortcuts::SEARCH.key, ShortcutAction::Search),
+        (shortcuts::CAPTURE.key, ShortcutAction::Capture),
         (
-            "shortcut_translate_select",
+            shortcuts::TRANSLATE_SELECTION.key,
             ShortcutAction::TranslateSelection,
         ),
-        ("shortcut_translate_input", ShortcutAction::TranslateInput),
+        (
+            shortcuts::TRANSLATE_INPUT.key,
+            ShortcutAction::TranslateInput,
+        ),
     ];
     for (setting, action) in configured {
         if !shortcut_enabled(config, setting) {
@@ -73,32 +76,23 @@ pub fn bindings(config: &Config, development: bool) -> Result<Vec<ShortcutBindin
     Ok(bindings)
 }
 
-const PIN_KEYS: [&str; 4] = [
-    "shortcut_pinwin_save",
-    "shortcut_pinwin_copy",
-    "shortcut_pinwin_close",
-    "shortcut_pinwin_hide",
-];
-
 /// Modifier taps are passively observed, so the same release could execute
 /// both actions in the foreground pin. Check this when either scope changes.
 pub(crate) fn validate_modifier_scopes(
     config: &Config,
     global: &[ShortcutBinding],
 ) -> Result<(), String> {
-    for setting in PIN_KEYS {
-        let Some(modifier) = config
-            .text(setting)
-            .parse::<Shortcut>()
-            .ok()
+    for shortcut in shortcuts::PIN {
+        let Some(modifier) = shortcut
+            .binding(config)
+            .and_then(|value| value.parse::<Shortcut>().ok())
             .and_then(Shortcut::tap_modifier)
         else {
             continue;
         };
-        if shortcut_enabled(config, setting)
-            && global
-                .iter()
-                .any(|binding| binding.key.tap_modifier() == Some(modifier))
+        if global
+            .iter()
+            .any(|binding| binding.key.tap_modifier() == Some(modifier))
         {
             let name = Shortcut::Tap(modifier).label();
             return Err(if config.locale().is_chinese() {
@@ -113,14 +107,10 @@ pub(crate) fn validate_modifier_scopes(
 
 pub fn validate_pin_shortcuts(config: &Config) -> Result<(), String> {
     let mut keys = ShortcutSet::default();
-    for setting in PIN_KEYS {
-        if !shortcut_enabled(config, setting) {
+    for shortcut in shortcuts::PIN {
+        let Some(value) = shortcut.binding(config) else {
             continue;
-        }
-        let value = config.text(setting).trim();
-        if value.is_empty() {
-            continue;
-        }
+        };
         let key = value.parse::<Shortcut>()?;
         keys.insert(key).map_err(|other| {
             conflict_message(config, ("贴图快捷键", "Pin shortcut"), key, other)
@@ -170,15 +160,26 @@ mod scope_tests {
         let directory = tempfile::tempdir().unwrap();
         let config = rotor_common::ConfigService::load_from(directory.path())
             .unwrap()
-            .get_all();
-        assert!(super::bindings(&config, true)
-            .unwrap()
+            .snapshot();
+        let production = bindings(&config, false).unwrap();
+        let development = bindings(&config, true).unwrap();
+        assert!(development
             .iter()
-            .any(|binding| binding.action == super::ShortcutAction::Settings));
-        assert!(!super::bindings(&config, false)
-            .unwrap()
+            .any(|binding| binding.action == ShortcutAction::Settings));
+        assert!(!production
             .iter()
-            .any(|binding| binding.action == super::ShortcutAction::Settings));
+            .any(|binding| binding.action == ShortcutAction::Settings));
+        for field in shortcuts::GLOBAL {
+            let key: Shortcut = field.binding(&config).unwrap().parse().unwrap();
+            let action = &production
+                .iter()
+                .find(|binding| binding.key == key)
+                .unwrap()
+                .action;
+            assert!(development
+                .iter()
+                .any(|binding| &binding.action == action && binding.key == key.effective(true)));
+        }
     }
 
     #[test]

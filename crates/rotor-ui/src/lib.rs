@@ -38,7 +38,7 @@ fn test_services(
     std::sync::Arc<rotor_runtime::Services>,
     async_channel::Receiver<rotor_runtime::RuntimeEvent>,
 ) {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     let profile = tempfile::tempdir().unwrap();
     let mut config = rotor_common::ConfigService::load_from(profile.path()).unwrap();
     if !settings.is_empty() {
@@ -51,7 +51,7 @@ fn test_services(
             .unwrap();
     }
     let (services, events) = rotor_runtime::Services::new(
-        Arc::new(Mutex::new(config)),
+        config,
         None,
         rotor_runtime::ServiceOptions { index_files: false },
     )

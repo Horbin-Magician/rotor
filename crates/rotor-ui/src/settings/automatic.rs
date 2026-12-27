@@ -21,33 +21,37 @@ impl SettingsView {
         if self.closing.is_pending() {
             return;
         }
-        let (value, composing, focused) = if key == "search_excluded_dirs" {
+        let (value, composing) = if key == keys::SEARCH_EXCLUDED_DIRS {
             let composing = self.excluded.update(cx, |input, cx| {
                 input.marked_text_range(window, cx).is_some()
             });
             let input = self.excluded.read(cx);
-            (
-                input.value().to_string(),
-                composing,
-                input.focus_handle(cx).is_focused(window) && window.is_window_active(),
-            )
+            (input.value().to_string(), composing)
         } else if let Some(field) = self.fields.iter().find(|field| field.key == key) {
             let composing = field.state.update(cx, |input, cx| {
                 input.marked_text_range(window, cx).is_some()
             });
             let input = field.state.read(cx);
-            (
-                input.value().to_string(),
-                composing,
-                input.focus_handle(cx).is_focused(window) && window.is_window_active(),
-            )
+            (input.value().to_string(), composing)
         } else {
             return;
         };
-        if self
-            .autosave
-            .observe(key, &value, composing, focused, force)
-        {
+        if key.starts_with("ai_") {
+            self.invalidate_ai_test(cx);
+        }
+        self.submit_field(key, value, composing, force, cx);
+        self.check_composition_later(window, cx);
+    }
+
+    pub(super) fn submit_field(
+        &mut self,
+        key: &'static str,
+        value: String,
+        composing: bool,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.autosave.observe(key, &value, composing, force) {
             match self
                 .services
                 .save_settings_coalesced(vec![(key.into(), value.clone())])
@@ -63,7 +67,6 @@ impl SettingsView {
             }
             cx.notify();
         }
-        self.check_composition_later(window, cx);
     }
 
     pub(super) fn observe_all_fields(
@@ -72,6 +75,14 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if force && !self.closing.is_pending() {
+            for field in shortcuts::all() {
+                let key = field.key;
+                if self.autosave.failed(key) {
+                    self.submit_field(key, self.autosave.value(key).to_owned(), false, true, cx);
+                }
+            }
+        }
         let keys = self
             .fields
             .iter()
@@ -80,7 +91,7 @@ impl SettingsView {
         for key in keys {
             self.observe_field(key, force, window, cx);
         }
-        self.observe_field("search_excluded_dirs", force, window, cx);
+        self.observe_field(keys::SEARCH_EXCLUDED_DIRS, force, window, cx);
     }
 
     fn check_composition_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -113,7 +124,9 @@ impl SettingsView {
             let Some(value) = self.config.get(field.key).cloned() else {
                 continue;
             };
-            if field.key == "search_excluded_dirs" {
+            if field.key.starts_with("shortcut_") {
+                self.autosave.normalized(field.key, value);
+            } else if field.key == keys::SEARCH_EXCLUDED_DIRS {
                 let composing = self.excluded.update(cx, |input, cx| {
                     input.marked_text_range(window, cx).is_some()
                 });

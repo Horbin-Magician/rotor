@@ -256,7 +256,7 @@ fn provider_request<'a>(
     prompt: &str,
     turns: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<(reqwest::Url, serde_json::Value), Box<dyn Error + Send + Sync>> {
-    if !rotor_common::ai_provider::PROVIDERS.contains(&ai.provider.as_str()) {
+    if rotor_common::ai_provider::provider(&ai.provider).is_none() {
         return Err("Unknown AI provider; choose a provider in AI providers settings".into());
     }
     let protocol = ai.protocol.ok_or("Unsupported AI provider protocol")?;

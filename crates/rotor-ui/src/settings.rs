@@ -11,7 +11,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use rotor_common::{Config, Settings, TranslatorEngine};
+use rotor_common::{Config, Settings, TranslatorEngine, settings::keys, shortcuts};
 use rotor_runtime::{IndexState, OperationId, RuntimeEvent, SearchIndexStatus, Services};
 use std::sync::Arc;
 mod action_change;
@@ -62,9 +62,15 @@ enum Section {
     Translation,
     Quick,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveKind {
+    Setting,
+    QuickActions,
+}
+
 struct Field {
     key: &'static str,
-    section: Section,
+    provider: Option<&'static str>,
     label: (&'static str, &'static str),
     state: Entity<InputState>,
 }
@@ -72,7 +78,7 @@ pub struct SettingsView {
     ai_test: ai_provider::ConfigurationTest,
     update: Arc<rotor_runtime::UpdateSnapshot>,
     update_dialog_open: bool,
-    config: Config,
+    config: Arc<Config>,
     services: Arc<Services>,
     section: Section,
     fields: Vec<Field>,
@@ -81,7 +87,7 @@ pub struct SettingsView {
     index_state: IndexState,
     index_status: Option<SearchIndexStatus>,
     index_request: Option<OperationId>,
-    pending: Option<OperationId>,
+    pending: Option<(OperationId, SaveKind)>,
     autosave: autosave::FieldSaves,
     _field_observers: Vec<Subscription>,
     composition_check: Option<Task<()>>,
@@ -96,7 +102,6 @@ pub struct SettingsView {
     recording: Option<actions::Recording>,
     recorder: recording::Recorder,
     development_shortcuts: bool,
-    pending_keys: Vec<String>,
     pending_run: Option<OperationId>,
     focus: FocusHandle,
     _activation: Subscription,
@@ -118,120 +123,38 @@ impl SettingsView {
         cx.notify();
     }
     pub fn new(
-        config: Config,
+        config: Arc<Config>,
         services: Arc<Services>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let definitions = [
-            (
-                "shortcut_search",
-                Section::General,
-                ("搜索", "Search"),
-                false,
-            ),
-            (
-                "shortcut_screenshot",
-                Section::General,
-                ("截图", "Screenshot"),
-                false,
-            ),
-            (
-                "shortcut_translate_select",
-                Section::General,
-                ("划词翻译", "Selection translation"),
-                false,
-            ),
-            (
-                "shortcut_translate_input",
-                Section::General,
-                ("输入翻译", "Input translation"),
-                false,
-            ),
-            (
-                "shortcut_pinwin_save",
-                Section::Pin,
-                ("贴图保存", "Pin save"),
-                false,
-            ),
-            (
-                "shortcut_pinwin_copy",
-                Section::Pin,
-                ("贴图复制", "Pin copy"),
-                false,
-            ),
-            (
-                "shortcut_pinwin_close",
-                Section::Pin,
-                ("贴图关闭", "Pin close"),
-                false,
-            ),
-            (
-                "shortcut_pinwin_hide",
-                Section::Pin,
-                ("贴图最小化", "Pin minimize"),
-                false,
-            ),
-            (
-                "save_path",
-                Section::Pin,
-                ("默认保存目录", "Default save directory"),
-                false,
-            ),
-        ];
-        let provider_fields = [
+        let provider_fields = rotor_common::ai_provider::PROVIDERS.iter().flat_map(|p| {
+            let id = Some(p.id);
             [
-                "ai_deepseek_base_url",
-                "ai_deepseek_api_key",
-                "ai_deepseek_model",
-                "ai_deepseek_max_tokens",
-            ],
-            [
-                "ai_openai_base_url",
-                "ai_openai_api_key",
-                "ai_openai_model",
-                "ai_openai_max_tokens",
-            ],
-            [
-                "ai_anthropic_base_url",
-                "ai_anthropic_api_key",
-                "ai_anthropic_model",
-                "ai_anthropic_max_tokens",
-            ],
-            [
-                "ai_custom_base_url",
-                "ai_custom_api_key",
-                "ai_custom_model",
-                "ai_custom_max_tokens",
-            ],
-        ]
-        .into_iter()
-        .flat_map(|[base_url, api_key, model, max_tokens]| {
-            [
+                (p.base_url, id, ("API 基础地址", "API base URL"), false),
+                (p.api_key, id, ("API 密钥", "API key"), true),
+                (p.model, id, ("模型 ID", "Model ID"), false),
                 (
-                    base_url,
-                    Section::AiProvider,
-                    ("API 基础地址", "API base URL"),
-                    false,
-                ),
-                (api_key, Section::AiProvider, ("API 密钥", "API key"), true),
-                (model, Section::AiProvider, ("模型 ID", "Model ID"), false),
-                (
-                    max_tokens,
-                    Section::AiProvider,
+                    p.max_tokens,
+                    id,
                     ("最大输出 Token 数", "Maximum output tokens"),
                     false,
                 ),
             ]
         });
-        let fields: Vec<Field> = definitions
-            .into_iter()
+        let save_path = (
+            keys::SAVE_PATH,
+            None,
+            ("默认保存目录", "Default save directory"),
+            false,
+        );
+        let fields: Vec<Field> = std::iter::once(save_path)
             .chain(provider_fields)
-            .map(|(key, section, label, secret)| {
+            .map(|(key, provider, label, secret)| {
                 let value = config.get(key).cloned().unwrap_or_default();
                 Field {
                     key,
-                    section,
+                    provider,
                     label,
                     state: cx.new(|cx| {
                         InputState::new(window, cx)
@@ -244,7 +167,7 @@ impl SettingsView {
         let excluded = cx.new(|cx| {
             TextareaState::new(window, cx).default_value(
                 config
-                    .get("search_excluded_dirs")
+                    .get(keys::SEARCH_EXCLUDED_DIRS)
                     .cloned()
                     .unwrap_or_default(),
             )
@@ -253,21 +176,22 @@ impl SettingsView {
             fields
                 .iter()
                 .map(|field| (field.key, field.state.read(cx).value().to_string()))
+                .chain(shortcuts::all().map(|field| (field.key, config.text(field.key).to_owned())))
                 .chain(std::iter::once((
-                    "search_excluded_dirs",
+                    keys::SEARCH_EXCLUDED_DIRS,
                     excluded.read(cx).value().to_string(),
                 )))
                 .chain(
                     [
-                        "language",
-                        "theme",
-                        "if_ask_save_path",
-                        "if_auto_change_save_path",
-                        "zoom_delta",
-                        "ai_provider",
-                        "ai_custom_protocol",
-                        "translator_engine",
-                        "translator_target_lang",
+                        keys::LANGUAGE,
+                        keys::THEME,
+                        keys::ASK_SAVE_PATH,
+                        keys::REMEMBER_SAVE_PATH,
+                        keys::ZOOM_DELTA,
+                        keys::AI_PROVIDER,
+                        keys::AI_CUSTOM_PROTOCOL,
+                        keys::TRANSLATOR_ENGINE,
+                        keys::TRANSLATOR_TARGET_LANG,
                     ]
                     .into_iter()
                     .map(|key| (key, config.get(key).cloned().unwrap_or_default())),
@@ -276,7 +200,7 @@ impl SettingsView {
         let zoom_step = cx.new(|_| {
             SliderState::new().min(1.).max(10.).step(1.).default_value(
                 config
-                    .get("zoom_delta")
+                    .get(keys::ZOOM_DELTA)
                     .and_then(|value| value.parse::<u8>().ok())
                     .unwrap_or(2)
                     .clamp(1, 10) as f32,
@@ -286,7 +210,7 @@ impl SettingsView {
             vec![cx.subscribe(&zoom_step, |this, _, event, cx| match event {
                 SliderEvent::Change(_) => cx.notify(),
                 SliderEvent::Release(value) if !this.controls_locked() => {
-                    this.save(vec![("zoom_delta".into(), value.to_string())], cx);
+                    this.save(keys::ZOOM_DELTA, value.to_string(), cx);
                 }
                 _ => {}
             })];
@@ -310,7 +234,7 @@ impl SettingsView {
             ));
         }
         field_observers.push(cx.observe_in(&excluded, window, |this, _, window, cx| {
-            this.observe_field("search_excluded_dirs", false, window, cx)
+            this.observe_field(keys::SEARCH_EXCLUDED_DIRS, false, window, cx)
         }));
         let action_result = services.quick_actions();
         let overview_request = services.request_overview().ok();
@@ -355,7 +279,6 @@ impl SettingsView {
             recording: None,
             recorder: Default::default(),
             development_shortcuts: !rotor_common::native_app::PRODUCTION,
-            pending_keys: Vec::new(),
             pending_run: None,
             focus: cx.focus_handle(),
             _activation: activation,
@@ -430,35 +353,32 @@ impl SettingsView {
                 self.refresh_overview(cx);
             }
             RuntimeEvent::SettingsSaved { id, result } => {
-                let own = self.pending == Some(id);
+                let own = self.pending.is_some_and(|(pending, _)| pending == id);
+                let actions = self.pending == Some((id, SaveKind::QuickActions));
                 let receipt = self.autosave.finish(id, result.is_ok());
                 if own {
                     self.pending = None;
                 }
                 match result {
                     Ok(config) => {
-                        self.config = config.as_ref().clone();
+                        self.config = config;
                         self.apply_saved_fields(receipt.saved, window, cx);
-                        if own {
-                            if self.pending_keys.iter().any(|key| key == "quick_actions") {
-                                self.manual_failed = false;
-                            }
-                            self.sync_saved_fields(window, cx);
+                        self.invalidate_ai_test(cx);
+                        if actions {
+                            self.manual_failed = false;
+                            self.sync_saved_actions(window, cx);
                         }
                         if own || receipt.current {
                             self.saved_feedback();
                         }
                     }
                     Err(error) if own || receipt.current => {
-                        if own && self.pending_keys.iter().any(|key| key == "quick_actions") {
+                        if actions {
                             self.manual_failed = true;
                         }
                         self.message = error;
                     }
                     Err(_) => {}
-                }
-                if own {
-                    self.pending_keys.clear();
                 }
                 self.settle_close(window, cx);
             }
@@ -484,37 +404,33 @@ impl SettingsView {
         }
         cx.notify();
     }
-    fn save(&mut self, changes: Vec<(String, String)>, cx: &mut Context<Self>) {
+    fn save(&mut self, key: &str, value: String, cx: &mut Context<Self>) {
         if self.pending.is_some() || self.closing.is_pending() {
             return;
         }
-        let keys = changes.iter().map(|(key, _)| key.clone()).collect();
-        match self.services.save_settings(changes.clone()) {
+        match self
+            .services
+            .save_settings(vec![(key.into(), value.clone())])
+        {
             Ok(id) => {
-                for (key, value) in &changes {
-                    self.autosave.accepted(key, value, id);
-                }
-                self.pending = Some(id);
-                self.pending_keys = keys;
+                self.autosave.accepted(key, &value, id);
+                self.pending = Some((id, SaveKind::Setting));
                 self.message.clear();
             }
             Err(error) => {
-                for (key, value) in &changes {
-                    self.autosave.rejected_value(key, value);
-                }
+                self.autosave.rejected_value(key, &value);
                 self.message = error;
             }
         }
         cx.notify();
     }
+
     fn field_visible(&self, field: &Field) -> bool {
-        if field.section != self.section {
-            return false;
+        match self.section {
+            Section::Pin => field.provider.is_none(),
+            Section::AiProvider => field.provider == Some(self.config.text(keys::AI_PROVIDER)),
+            _ => false,
         }
-        if field.section == Section::AiProvider {
-            return field.key.split('_').nth(1) == Some(self.config.text("ai_provider"));
-        }
-        true
     }
 
     fn choose_save_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -536,8 +452,10 @@ impl SettingsView {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.first() {
                             if let Some(path) = path.to_str() {
-                                if let Some(field) =
-                                    this.fields.iter().find(|field| field.key == "save_path")
+                                if let Some(field) = this
+                                    .fields
+                                    .iter()
+                                    .find(|field| field.key == keys::SAVE_PATH)
                                 {
                                     field.state.update(cx, |input, cx| {
                                         input.set_value(path.to_owned(), window, cx)
@@ -575,7 +493,6 @@ impl Render for SettingsView {
                 });
             }
         }
-        self.invalidate_ai_test(cx);
         let compact = window.viewport_size().width < px(760.);
         let logo_size = 50.;
         let logo = self.logo.image(logo_size, window.scale_factor());
@@ -698,7 +615,7 @@ impl Render for SettingsView {
                         cx,
                     ))
                     .child(self.dropdown(
-                        "ai_provider",
+                        keys::AI_PROVIDER,
                         ("当前服务商", "Active provider"),
                         &[
                             ("deepseek", "DeepSeek", "DeepSeek"),
@@ -710,11 +627,11 @@ impl Render for SettingsView {
                     ));
                 if self
                     .config
-                    .get("ai_provider")
+                    .get(keys::AI_PROVIDER)
                     .is_some_and(|value| value == "custom")
                 {
                     content = content.child(self.dropdown(
-                        "ai_custom_protocol",
+                        keys::AI_CUSTOM_PROTOCOL,
                         ("接口协议", "API protocol"),
                         &[
                             ("openai", "OpenAI 兼容", "OpenAI compatible"),
@@ -752,12 +669,12 @@ impl Render for SettingsView {
                         cx,
                     ))
                     .child(self.toggle(
-                        "if_ask_save_path",
+                        keys::ASK_SAVE_PATH,
                         ("保存时选择路径", "Choose a path when saving"),
                         cx,
                     ))
                     .child(self.toggle(
-                        "if_auto_change_save_path",
+                        keys::REMEMBER_SAVE_PATH,
                         ("记住上次保存目录", "Remember last save directory"),
                         cx,
                     ))
@@ -788,7 +705,7 @@ impl Render for SettingsView {
                 }
                 content = content
                     .child(self.dropdown(
-                        "translator_engine",
+                        keys::TRANSLATOR_ENGINE,
                         ("翻译引擎", "Translation engine"),
                         &[
                             ("google", "Google", "Google"),
@@ -797,7 +714,7 @@ impl Render for SettingsView {
                         cx,
                     ))
                     .child(self.dropdown(
-                        "translator_target_lang",
+                        keys::TRANSLATOR_TARGET_LANG,
                         ("目标语言", "Target language"),
                         &[
                             ("auto", "自动", "Automatic"),
@@ -824,60 +741,56 @@ impl Render for SettingsView {
             )
             .mt(px(10.));
             for field in self.fields.iter().filter(|field| self.field_visible(field)) {
-                if field.key.starts_with("shortcut_") {
-                    fields = fields.child(self.shortcut_field(field, cx));
-                } else {
-                    let control = div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .child(
-                                    Input::new(&field.state)
-                                        .text_size(px(13.))
-                                        .aria_label(self.t(field.label.0, field.label.1))
-                                        .disabled(self.controls_locked() || self.choosing_path),
-                                ),
+                let control = div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .child(
+                                Input::new(&field.state)
+                                    .text_size(px(13.))
+                                    .aria_label(self.t(field.label.0, field.label.1))
+                                    .disabled(self.controls_locked() || self.choosing_path),
+                            ),
+                    )
+                    .when(field.key == keys::SAVE_PATH, |row| {
+                        row.child(
+                            appearance::button("choose-save-directory")
+                                .label("…")
+                                .accessibility_label(self.t("浏览目录…", "Browse…"))
+                                .tooltip(self.t("浏览目录…", "Browse…"))
+                                .disabled(self.controls_locked() || self.choosing_path)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_save_directory(window, cx)
+                                })),
                         )
-                        .when(field.key == "save_path", |row| {
-                            row.child(
-                                appearance::button("choose-save-directory")
-                                    .label("…")
-                                    .accessibility_label(self.t("浏览目录…", "Browse…"))
-                                    .tooltip(self.t("浏览目录…", "Browse…"))
-                                    .disabled(self.controls_locked() || self.choosing_path)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.choose_save_directory(window, cx)
-                                    })),
-                            )
-                        });
-                    let row =
-                        appearance::control_row(self.t(field.label.0, field.label.1), control)
-                            .when(self.autosave.failed(field.key), |row| {
-                                row.child(
-                                    appearance::caption(self.t("未保存", "Not saved"), cx)
-                                        .text_color(cx.theme().danger),
-                                )
-                            });
-                    if field.key == "save_path" {
-                        content = content.child(row);
-                    } else {
-                        fields = fields.child(row);
-                    }
+                    });
+                let row = appearance::control_row(self.t(field.label.0, field.label.1), control)
+                    .when(self.autosave.failed(field.key), |row| {
+                        row.child(
+                            appearance::caption(self.t("未保存", "Not saved"), cx)
+                                .text_color(cx.theme().danger),
+                        )
+                    });
+                if field.key == keys::SAVE_PATH {
+                    content = content.child(row);
+                } else {
+                    fields = fields.child(row);
                 }
             }
-            if self
-                .fields
-                .iter()
-                .any(|field| self.field_visible(field) && field.key != "save_path")
-            {
+            if self.section == Section::Pin {
+                for field in shortcuts::PIN {
+                    fields = fields.child(self.shortcut_field(field, cx));
+                }
+                content = content.child(fields);
+            } else if self.fields.iter().any(|field| self.field_visible(field)) {
                 content = content.child(fields);
             }
         }

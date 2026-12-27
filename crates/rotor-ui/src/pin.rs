@@ -283,11 +283,12 @@ impl PinView {
     fn t(&self, zh: &'static str, en: &'static str) -> &'static str {
         self.settings.locale().pick(zh, en)
     }
-    fn shortcut_hint(&self, label: &'static str, key: &str) -> String {
-        if key.is_empty() || !rotor_common::config::shortcut_enabled(&self.settings, key) {
-            return label.into();
-        }
-        match self.settings.get(key).filter(|key| !key.is_empty()) {
+    fn shortcut_hint(
+        &self,
+        label: &'static str,
+        setting: Option<rotor_common::shortcuts::ShortcutSetting>,
+    ) -> String {
+        match setting.and_then(|field| field.binding(&self.settings)) {
             Some(shortcut) => format!("{label} · {}", crate::shortcut::display_label(shortcut)),
             None => label.into(),
         }

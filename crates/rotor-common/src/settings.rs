@@ -4,6 +4,7 @@
 //! other builds survive round trips. Everything that interprets a value goes
 //! through this module instead of comparing raw strings at the point of use.
 use crate::Config;
+use std::path::PathBuf;
 
 /// Stored key names. Use these instead of literals when reading or writing.
 pub mod keys {
@@ -13,6 +14,8 @@ pub mod keys {
     pub const RECORD_SYSTEM_AUDIO: &str = "record_system_audio";
     pub const RECORD_MICROPHONE: &str = "record_microphone";
     pub const SAVE_PATH: &str = "save_path";
+    pub const ASK_SAVE_PATH: &str = "if_ask_save_path";
+    pub const REMEMBER_SAVE_PATH: &str = "if_auto_change_save_path";
     pub const TRANSLATOR_ENGINE: &str = "translator_engine";
     pub const TRANSLATOR_TARGET_LANG: &str = "translator_target_lang";
     pub const AI_PROVIDER: &str = "ai_provider";
@@ -91,6 +94,13 @@ impl AiProtocol {
     }
 }
 
+/// A direct export path or the starting directory for the system save dialog.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SaveDestination {
+    File(PathBuf),
+    Prompt(PathBuf),
+}
+
 /// Typed accessors for a configuration snapshot.
 pub trait Settings {
     fn language(&self) -> Language;
@@ -98,6 +108,8 @@ pub trait Settings {
     fn locale(&self) -> crate::i18n::Locale;
     fn theme(&self) -> Theme;
     fn translator_engine(&self) -> TranslatorEngine;
+    fn save_destination(&self, name: &str) -> SaveDestination;
+    fn remember_save_directory(&self) -> bool;
     /// The stored text for `key`, or an empty string when absent.
     fn text(&self, key: &str) -> &str;
 }
@@ -123,6 +135,23 @@ impl Settings for Config {
         }
     }
 
+    fn save_destination(&self, name: &str) -> SaveDestination {
+        let directory = self
+            .get(keys::SAVE_PATH)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        if self.text(keys::ASK_SAVE_PATH) == "false" {
+            if let Some(directory) = directory {
+                return SaveDestination::File(directory.join(name));
+            }
+        }
+        SaveDestination::Prompt(directory.or_else(std::env::home_dir).unwrap_or_default())
+    }
+
+    fn remember_save_directory(&self) -> bool {
+        self.text(keys::REMEMBER_SAVE_PATH) != "false"
+    }
+
     fn text(&self, key: &str) -> &str {
         self.get(key).map_or("", String::as_str)
     }
@@ -131,6 +160,28 @@ impl Settings for Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_exports_require_an_explicit_directory_and_no_prompt() {
+        let mut config = Config::from([(keys::SAVE_PATH.into(), "fixture".into())]);
+        assert!(config.remember_save_directory());
+        assert_eq!(
+            config.save_destination("a.png"),
+            SaveDestination::Prompt("fixture".into())
+        );
+        config.insert(keys::ASK_SAVE_PATH.into(), "false".into());
+        config.insert(keys::REMEMBER_SAVE_PATH.into(), "false".into());
+        assert!(!config.remember_save_directory());
+        assert_eq!(
+            config.save_destination("b.mp4"),
+            SaveDestination::File(PathBuf::from("fixture").join("b.mp4"))
+        );
+        config.insert(keys::SAVE_PATH.into(), String::new());
+        assert!(matches!(
+            config.save_destination("a.png"),
+            SaveDestination::Prompt(_)
+        ));
+    }
 
     #[test]
     fn stored_values_map_to_typed_settings_with_documented_fallbacks() {

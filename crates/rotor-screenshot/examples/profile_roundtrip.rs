@@ -30,11 +30,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         image::Rgba([x as u8 * 20, y as u8 * 20, 90, 255])
     });
     let mut settings = ConfigService::load_from(&native)?;
-    settings.set("theme".into(), "2".into())?;
-    assert_eq!(
-        settings.get_all().get("future_key").map(String::as_str),
-        Some("keep me")
-    );
+    let saved = settings.set_many([("theme".into(), "2".into())])?;
+    assert_eq!(saved["future_key"], "keep me");
+    assert_eq!(ConfigService::load_from(&native)?.snapshot(), saved);
     let mut store = PinStore::load_from(&native)?;
     let annotations = vec![
         Annotation::Redaction {

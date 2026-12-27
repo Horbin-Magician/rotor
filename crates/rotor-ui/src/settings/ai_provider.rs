@@ -9,16 +9,18 @@ pub(super) struct ConfigurationTest {
 
 impl SettingsView {
     fn ai_draft(&self, cx: &App) -> Config {
-        let mut draft: Config = self
-            .config
-            .iter()
-            .filter(|(key, _)| key.starts_with("ai_"))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
+        let provider = self.config.text(keys::AI_PROVIDER);
+        let mut draft = Config::from([(keys::AI_PROVIDER.into(), provider.into())]);
+        if provider == "custom" {
+            draft.insert(
+                keys::AI_CUSTOM_PROTOCOL.into(),
+                self.config.text(keys::AI_CUSTOM_PROTOCOL).into(),
+            );
+        }
         for field in self
             .fields
             .iter()
-            .filter(|field| field.section == Section::AiProvider)
+            .filter(|field| field.provider == Some(provider))
         {
             draft.insert(field.key.into(), field.state.read(cx).value().to_string());
         }
@@ -82,11 +84,12 @@ impl SettingsView {
                 .tooltip(tooltip)
                 .on_click(cx.listener(|this, _, _, cx| {
                     let draft = this.ai_draft(cx);
+                    let result = this.services.test_ai_provider(&draft);
                     this.ai_test = ConfigurationTest {
-                        draft: Some(draft.clone()),
+                        draft: Some(draft),
                         ..Default::default()
                     };
-                    match this.services.test_ai_provider(draft) {
+                    match result {
                         Ok(id) => this.ai_test.pending = Some(id),
                         Err(error) => this.ai_test.result = Some(Err(error)),
                     }
@@ -100,9 +103,18 @@ impl SettingsView {
 impl SettingsView {
     pub(super) fn check_ai_test_result_identity(&mut self, cx: &App) {
         let current = OperationId(101);
+        let config = Arc::make_mut(&mut self.config);
+        config.insert("ai_provider".into(), "custom".into());
+        config.insert("ai_future_api_key".into(), "fixture-secret".into());
+        let draft = self.ai_draft(cx);
+        assert_eq!(draft.len(), 6);
+        assert!(draft.contains_key("ai_custom_api_key"));
+        assert!(draft.contains_key("ai_custom_protocol"));
+        assert!(!draft.contains_key("ai_openai_api_key"));
+        assert!(!draft.contains_key("ai_future_api_key"));
         self.ai_test = ConfigurationTest {
             pending: Some(current),
-            draft: Some(self.ai_draft(cx)),
+            draft: Some(draft),
             result: None,
         };
         self.finish_ai_test(OperationId(100), Ok(()), cx);
@@ -110,8 +122,12 @@ impl SettingsView {
         assert!(self.ai_test.result.is_none());
         self.finish_ai_test(current, Ok(()), cx);
         assert!(matches!(self.ai_test.result, Some(Ok(()))));
-        self.config.insert("ai_provider".into(), "openai".into());
+        Arc::make_mut(&mut self.config).insert("ai_provider".into(), "openai".into());
         self.invalidate_ai_test(cx);
+        let draft = self.ai_draft(cx);
+        assert_eq!(draft.len(), 5);
+        assert!(draft.contains_key("ai_openai_api_key"));
+        assert!(!draft.contains_key("ai_custom_protocol"));
         assert!(self.ai_test.result.is_none());
         self.finish_ai_test(current, Ok(()), cx);
         assert!(self.ai_test.result.is_none());

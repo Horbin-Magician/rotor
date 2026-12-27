@@ -1,17 +1,45 @@
 use super::*;
-fn create(config: ConfigService) -> (Services, Receiver<RuntimeEvent>) {
-    Services::new(
-        Arc::new(Mutex::new(config)),
-        None,
-        ServiceOptions { index_files: false },
-    )
-    .unwrap()
+
+#[test]
+fn unchanged_action_drafts_skip_writes_and_edits_preserve_extensions() {
+    let directory = tempfile::tempdir().unwrap();
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
+    let mut actions = services.quick_actions().unwrap();
+    actions[0].name = format!("  {}  ", actions[0].name);
+    assert_eq!(
+        services
+            .save_quick_actions_if_changed(actions.clone())
+            .unwrap(),
+        None
+    );
+    assert!(!directory.path().join("config.toml").exists());
+    actions[0]
+        .extra
+        .insert("future".into(), serde_json::json!({"key": 17}));
+    let submitted = services
+        .save_quick_actions_if_changed(actions)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        next_event(&services, &events),
+        RuntimeEvent::SettingsSaved { id, result: Ok(_) } if id == submitted
+    ));
+    let saved = ConfigService::load_from(directory.path())
+        .unwrap()
+        .snapshot();
+    let actions = crate::quick::actions_from_config(&saved).unwrap();
+    assert_eq!(actions[0].extra["future"]["key"], 17);
+    assert_eq!(
+        services.save_quick_actions_if_changed(actions).unwrap(),
+        None
+    );
+    services.shutdown();
 }
 
 #[test]
 fn ocr_queue_is_bounded_isolated_and_skips_cancelled_work() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     let (started, starts) = std::sync::mpsc::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let event = |id, result| RuntimeEvent::OcrFinished {
@@ -86,20 +114,13 @@ fn ocr_queue_is_bounded_isolated_and_skips_cancelled_work() {
 #[test]
 fn minimized_pin_restore_preserves_ids_and_does_not_rewrite_records() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     let mut config = pin_config();
     config.minimized = true;
     let created_id = services
         .create_pin(Arc::new(RgbaImage::new(2, 3)), config)
         .unwrap();
-    let receive = || {
-        services.runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(3), events.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        })
-    };
+    let receive = || next_event(&services, &events);
     let RuntimeEvent::Pin(crate::PinEvent::Created {
         id,
         result: Ok(pin),
@@ -131,7 +152,7 @@ fn minimized_pin_restore_preserves_ids_and_does_not_rewrite_records() {
 #[test]
 fn shutdown_drains_accepted_configuration_writes_in_order() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, _events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, _events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     services
         .save_settings(vec![("theme".into(), "1".into())])
         .unwrap();
@@ -144,9 +165,11 @@ fn shutdown_drains_accepted_configuration_writes_in_order() {
     services.shutdown();
     assert!(services.save_settings(vec![]).is_err());
     drop(services);
-    let config = ConfigService::load_from(directory.path()).unwrap();
-    assert_eq!(config.get_user("theme").map(String::as_str), Some("2"));
-    assert_eq!(config.get_user("unknown").map(String::as_str), Some("kept"));
+    let config = ConfigService::load_from(directory.path())
+        .unwrap()
+        .snapshot();
+    assert_eq!(config["theme"], "2");
+    assert_eq!(config["unknown"], "kept");
 }
 
 fn pin_config() -> crate::ShotterConfig {
@@ -166,7 +189,7 @@ fn pin_config() -> crate::ShotterConfig {
 #[test]
 fn shutdown_drains_accepted_pin_creation_without_an_event_consumer() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, _events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, _events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     services
         .create_pin(Arc::new(RgbaImage::new(2, 3)), pin_config())
         .unwrap();
@@ -182,16 +205,11 @@ fn shutdown_drains_accepted_pin_creation_without_an_event_consumer() {
 #[test]
 fn pin_update_and_delete_follow_submission_order() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     let request = services
         .create_pin(Arc::new(RgbaImage::new(2, 3)), pin_config())
         .unwrap();
-    let created = services.runtime().block_on(async {
-        tokio::time::timeout(Duration::from_secs(3), events.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    });
+    let created = next_event(&services, &events);
     let RuntimeEvent::Pin(crate::PinEvent::Created { id, result }) = created else {
         panic!("expected created pin");
     };
@@ -220,17 +238,10 @@ fn pin_update_and_delete_follow_submission_order() {
 #[test]
 fn pin_export_failure_keeps_record_and_success_removes_it() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     let image = Arc::new(RgbaImage::from_pixel(2, 3, image::Rgba([7, 8, 9, 128])));
     services.create_pin(image.clone(), pin_config()).unwrap();
-    let receive = || {
-        services.runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(3), events.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        })
-    };
+    let receive = || next_event(&services, &events);
     let RuntimeEvent::Pin(crate::PinEvent::Created {
         result: Ok(pin), ..
     }) = receive()
@@ -283,7 +294,7 @@ fn pin_export_failure_keeps_record_and_success_removes_it() {
 #[test]
 fn confirmed_capture_is_cropped_and_persisted_before_shutdown() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, _events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, _events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     let image = Arc::new(RgbaImage::from_fn(4, 4, |x, y| {
         image::Rgba([x as u8, y as u8, 42, 255])
     }));
@@ -311,19 +322,14 @@ fn confirmed_capture_is_cropped_and_persisted_before_shutdown() {
 #[test]
 fn pre_cropped_capture_keeps_monitor_origin_and_request_identity() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     let image = Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([12, 34, 56, 78])));
     let mut config = pin_config();
     config.monitor_size = (3840, 2160);
     config.rect = (1200, 900, 2, 2);
     config.image_rect = config.rect;
     let request = services.create_pin(image.clone(), config.clone()).unwrap();
-    let event = services.runtime().block_on(async {
-        tokio::time::timeout(Duration::from_secs(3), events.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    });
+    let event = next_event(&services, &events);
     let RuntimeEvent::Pin(crate::PinEvent::Created {
         id,
         result: Ok(pin),
@@ -347,17 +353,10 @@ fn pre_cropped_capture_keeps_monitor_origin_and_request_identity() {
 #[test]
 fn exported_canvas_frame_keeps_its_viewport_size_and_pixels() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     let source = Arc::new(RgbaImage::from_pixel(2, 3, image::Rgba([20, 40, 80, 128])));
     services.create_pin(source.clone(), pin_config()).unwrap();
-    let receive = || {
-        services.runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(3), events.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        })
-    };
+    let receive = || next_event(&services, &events);
     let RuntimeEvent::Pin(crate::PinEvent::Created {
         result: Ok(pin), ..
     }) = receive()
@@ -411,7 +410,7 @@ fn shutdown_wakes_canvas_requests_waiting_for_capacity() {
         task::{Context, Waker},
     };
     let directory = tempfile::tempdir().unwrap();
-    let (services, _events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, _events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     let _permits: Vec<_> = (0..BACKGROUND_LIMIT)
         .map(|_| services.slots.clone().try_acquire_owned().unwrap())
         .collect();
@@ -444,18 +443,11 @@ fn shutdown_wakes_canvas_requests_waiting_for_capacity() {
 #[test]
 fn pin_store_recovers_after_a_persistence_panic() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     services
         .create_pin(Arc::new(RgbaImage::new(2, 3)), pin_config())
         .unwrap();
-    let receive = || {
-        services.runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(3), events.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        })
-    };
+    let receive = || next_event(&services, &events);
     assert!(matches!(
         receive(),
         RuntimeEvent::Pin(crate::PinEvent::Created { result: Ok(_), .. })
@@ -568,16 +560,11 @@ fn progress_relay_never_blocks_callbacks_and_stops_with_its_request() {
 #[test]
 fn final_pin_snapshot_bypasses_full_command_and_event_queues() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     services
         .create_pin(Arc::new(RgbaImage::new(2, 3)), pin_config())
         .unwrap();
-    let created = services.runtime().block_on(async {
-        tokio::time::timeout(Duration::from_secs(3), events.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    });
+    let created = next_event(&services, &events);
     let RuntimeEvent::Pin(crate::PinEvent::Created {
         result: Ok(pin), ..
     }) = created
@@ -617,21 +604,14 @@ fn final_pin_snapshot_bypasses_full_command_and_event_queues() {
 #[test]
 fn failed_settings_write_requests_shortcut_rollback() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
-    let before = services.settings();
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
+    let before = services.settings_snapshot();
     services.coordinate_shortcuts();
     std::fs::create_dir(directory.path().join("config.toml")).unwrap();
     let id = services
         .save_settings(vec![("shortcut_search".into(), "Ctrl+Shift+X".into())])
         .unwrap();
-    let receive = || {
-        services.runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(3), events.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        })
-    };
+    let receive = || next_event(&services, &events);
     let RuntimeEvent::SettingsCoordination(SettingsCoordination::Prepare {
         id: staged,
         candidate,
@@ -657,25 +637,18 @@ fn failed_settings_write_requests_shortcut_rollback() {
     assert!(
         matches!(receive(), RuntimeEvent::SettingsSaved { id: result, result: Err(_) } if result == id)
     );
-    assert_eq!(services.settings(), before);
+    assert_eq!(services.settings_snapshot(), before);
 }
 
 #[test]
 fn shortcut_prepare_rejection_does_not_touch_disk() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     services.coordinate_shortcuts();
     services
         .save_settings(vec![("shortcut_search".into(), "Ctrl+Shift+X".into())])
         .unwrap();
-    let receive = || {
-        services.runtime().block_on(async {
-            tokio::time::timeout(Duration::from_secs(3), events.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        })
-    };
+    let receive = || next_event(&services, &events);
     let RuntimeEvent::SettingsCoordination(SettingsCoordination::Prepare { reply, .. }) = receive()
     else {
         panic!("expected shortcut preparation");
@@ -690,7 +663,8 @@ fn shortcut_prepare_rejection_does_not_touch_disk() {
 #[test]
 fn capture_uses_its_own_worker_when_background_capacity_is_saturated() {
     let directory = tempfile::tempdir().unwrap();
-    let (mut services, _events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (mut services, _events) =
+        test_services(ConfigService::load_from(directory.path()).unwrap());
     // Exercise the real Services submission route using synthetic pixels.
     services.capture_worker.stop();
     services.capture_worker =
@@ -717,7 +691,7 @@ fn capture_uses_its_own_worker_when_background_capacity_is_saturated() {
 #[test]
 fn clear_search_usage_reports_its_identity_and_preserves_other_profile_files() {
     let directory = tempfile::tempdir().unwrap();
-    let (services, events) = create(ConfigService::load_from(directory.path()).unwrap());
+    let (services, events) = test_services(ConfigService::load_from(directory.path()).unwrap());
     services
         .search_usage
         .record_open("synthetic.txt", services.search_usage.epoch())

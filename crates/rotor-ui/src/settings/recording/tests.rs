@@ -29,7 +29,10 @@ impl RecorderWindow<'_> {
     fn assert_recording(&self, key: Option<&'static str>) {
         self.view.read_with(self.cx, |view, _| {
             assert!(view.recording == key.map(Recording::Setting));
-            assert_eq!(view.services.is_shortcut_recording(), key.is_some());
+            assert_eq!(
+                view.services.shortcut_recording_flag().active(),
+                key.is_some()
+            );
         });
     }
 
@@ -39,14 +42,15 @@ impl RecorderWindow<'_> {
     }
 }
 
-fn record(run: impl FnOnce(&mut RecorderWindow<'_>)) -> Config {
+fn record(run: impl FnOnce(&mut RecorderWindow<'_>)) -> std::sync::Arc<Config> {
     let (profile, services, _events) = crate::test_services(&[]);
     let mut app = TestAppContext::single();
     app.update(gpui_kit::component::init);
     let mut settings = None;
     let (_, cx) = app.add_window_view(|window, cx| {
-        let view =
-            cx.new(|cx| SettingsView::new(services.settings(), services.clone(), window, cx));
+        let view = cx.new(|cx| {
+            SettingsView::new(services.settings_snapshot(), services.clone(), window, cx)
+        });
         settings = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -59,7 +63,7 @@ fn record(run: impl FnOnce(&mut RecorderWindow<'_>)) -> Config {
     recorder.advance(SEQUENCE_WINDOW + DOUBLE_TAP_WINDOW);
     recorder.assert_recording(None);
     assert!(services.finish_shutdown().settings_drained);
-    ConfigService::load_from(profile.path()).unwrap().get_all()
+    ConfigService::load_from(profile.path()).unwrap().snapshot()
 }
 
 #[test]

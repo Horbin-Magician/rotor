@@ -233,17 +233,23 @@ pub struct Services {
 }
 
 impl Services {
+    /// Transfer the only writable profile handle to the ordered settings worker.
     pub fn new(
+        config: ConfigService,
+        resources: Option<ResourceLocator>,
+        options: ServiceOptions,
+    ) -> Result<(Self, Receiver<RuntimeEvent>), String> {
+        Self::with_config_store(Arc::new(Mutex::new(config)), resources, options)
+    }
+
+    fn with_config_store(
         config: Arc<Mutex<ConfigService>>,
         resources: Option<ResourceLocator>,
         options: ServiceOptions,
     ) -> Result<(Self, Receiver<RuntimeEvent>), String> {
         let (initial, data_directory) = {
             let config = lock(&config);
-            (
-                Arc::new(config.get_all()),
-                config.data_directory().to_owned(),
-            )
+            (config.snapshot(), config.data_directory().to_owned())
         };
         let startup_warning = crate::quick::actions_from_config(&initial).err();
         // Blocking budget: BACKGROUND_LIMIT general slots plus the long-lived
@@ -366,3 +372,18 @@ mod translation_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+fn test_services(config: ConfigService) -> (Services, Receiver<RuntimeEvent>) {
+    Services::new(config, None, ServiceOptions { index_files: false }).unwrap()
+}
+
+#[cfg(test)]
+fn next_event(services: &Services, events: &Receiver<RuntimeEvent>) -> RuntimeEvent {
+    services.runtime().block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    })
+}

@@ -11,16 +11,13 @@ pub(super) struct PinShortcuts {
 
 impl PinShortcuts {
     pub(super) fn new(config: &Config) -> Self {
-        let bindings = [
-            ("shortcut_pinwin_save", Command::Save),
-            ("shortcut_pinwin_copy", Command::Copy),
-            ("shortcut_pinwin_close", Command::Close),
-            ("shortcut_pinwin_hide", Command::Minimize),
-        ]
-        .into_iter()
-        .filter(|(key, _)| rotor_common::config::shortcut_enabled(config, key))
-        .filter_map(|(key, command)| Some((config.get(key)?.parse().ok()?, command)))
-        .collect();
+        let bindings = menu::COMMANDS
+            .into_iter()
+            .filter_map(|command| {
+                let value = command.shortcut()?.binding(config)?;
+                Some((value.parse().ok()?, command))
+            })
+            .collect();
         Self {
             bindings,
             matcher: Default::default(),

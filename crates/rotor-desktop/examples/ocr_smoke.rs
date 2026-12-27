@@ -4,7 +4,7 @@ use rotor_common::{ConfigService, ResourceLocator};
 use rotor_runtime::{RuntimeEvent, ServiceOptions, Services};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     image.save(profile.join("fixture.png"))?;
     let config = ConfigService::load_from(&profile)?;
     let (services, events) = Services::new(
-        Arc::new(Mutex::new(config)),
+        config,
         Some(resources),
         ServiceOptions { index_files: false },
     )?;

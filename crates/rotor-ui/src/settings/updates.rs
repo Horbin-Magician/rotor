@@ -450,7 +450,7 @@ mod tests {
                 cx.update(gpui_kit::component::init);
                 let mut settings = None;
                 let (_, cx) = cx.add_window_view(|window, cx| {
-                    let view = cx.new(|cx| SettingsView::new(services.settings(), services.clone(), window, cx));
+                    let view = cx.new(|cx| SettingsView::new(services.settings_snapshot(), services.clone(), window, cx));
                     view.update(cx, |view, _| view.section = Section::General);
                     settings = Some(view.clone());
                     Root::new(view, window, cx)
