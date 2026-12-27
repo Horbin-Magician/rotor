@@ -14,9 +14,17 @@ pub enum Instance {
 }
 
 pub struct InstanceGuard {
-    // Closing the file releases the lock. Never unlink it while a process
-    // may still hold its inode, since a replacement would allow two owners.
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        // A concurrent process launch can briefly hold another descriptor.
+        // Unlock now and keep the same file so all launches lock the same inode.
+        if let Err(error) = self.lock.unlock() {
+            log::warn!("Failed to release the instance lock: {error}");
+        }
+    }
 }
 
 impl InstanceGuard {
@@ -40,7 +48,7 @@ impl InstanceGuard {
         let start = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Instance::Primary(Self { _lock: file })),
+                Ok(()) => return Ok(Instance::Primary(Self { lock: file })),
                 Err(TryLockError::Error(error)) => return Err(error),
                 Err(TryLockError::WouldBlock) => {
                     let Some(timeout) = wait else {
@@ -82,6 +90,23 @@ mod tests {
             InstanceGuard::acquire(directory.path()).unwrap(),
             Instance::Primary(_)
         ));
+    }
+
+    #[test]
+    fn guard_releases_ownership_even_if_a_file_handle_is_still_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let acquire = || InstanceGuard::acquire(directory.path()).unwrap();
+        let Instance::Primary(primary) = acquire() else {
+            panic!("expected primary");
+        };
+        // Model the duplicate descriptor that can exist while a child starts.
+        let duplicate = primary.lock.try_clone().unwrap();
+        drop(primary);
+        let Instance::Primary(_next) = acquire() else {
+            panic!("the previous guard retained ownership");
+        };
+        drop(duplicate);
+        assert!(matches!(acquire(), Instance::AlreadyRunning));
     }
 
     #[test]
