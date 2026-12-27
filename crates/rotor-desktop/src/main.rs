@@ -131,7 +131,8 @@ fn run(args: &cli::Arguments) -> Result<(), Box<dyn Error>> {
     application.run(move |cx| {
         gpui_kit::init(cx);
         rotor_ui::configure_theme(cx);
-        if let Err(error) = rotor_platform::desktop::configure_background_application() {
+        #[cfg(target_os = "macos")]
+        if let Err(error) = rotor_platform::desktop::set_dock_visible(false) {
             log::warn!("Application policy: {error}");
         }
         apply_theme(&config, cx);
@@ -190,8 +191,9 @@ fn run(args: &cli::Arguments) -> Result<(), Box<dyn Error>> {
                 cx.global_mut::<ShellState>()
                     .windows
                     .retain(|_, entry| entry.window.window_id() != id);
+                #[cfg(target_os = "macos")]
                 if role == Some(WindowRole::Settings)
-                    && let Err(error) = rotor_platform::desktop::configure_background_application()
+                    && let Err(error) = rotor_platform::desktop::set_dock_visible(false)
                 {
                     log::warn!("Application policy: {error}");
                 }

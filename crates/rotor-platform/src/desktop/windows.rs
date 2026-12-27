@@ -24,12 +24,7 @@ pub(super) fn open_url(url: &url::Url) -> Result<(), String> {
     Ok(())
 }
 
-/// The Dock is a macOS concept; Windows taskbar presence follows the window styles.
-pub(super) fn set_dock_visible(_visible: bool) -> Result<(), String> {
-    Ok(())
-}
-
-pub(super) fn show_startup_error(message: &str) {
+pub fn show_startup_error(message: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{
         MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
     };
@@ -48,7 +43,7 @@ pub(super) fn show_startup_error(message: &str) {
     }
 }
 
-pub(super) fn suppress_error_dialogs() {
+pub fn suppress_error_dialogs() {
     use windows::Win32::System::Diagnostics::Debug::{
         SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
     };
@@ -57,14 +52,11 @@ pub(super) fn suppress_error_dialogs() {
     }
 }
 
-pub(super) fn is_elevated() -> bool {
+pub fn is_elevated() -> bool {
     is_root::is_root()
 }
 
-pub(super) fn launch_elevated(
-    executable: &std::path::Path,
-    arguments: &[String],
-) -> Result<(), String> {
+pub fn launch_elevated(executable: &std::path::Path, arguments: &[String]) -> Result<(), String> {
     let parameters = arguments
         .iter()
         .map(|argument| crate::startup::quote_argument(argument))
@@ -73,7 +65,7 @@ pub(super) fn launch_elevated(
     launch_elevated_parameters(executable, &parameters)
 }
 
-pub(super) fn launch_update_installer(
+pub fn launch_update_installer(
     executable: &std::path::Path,
     profile: &std::path::Path,
     flags: &[String],
@@ -82,10 +74,7 @@ pub(super) fn launch_update_installer(
     launch_elevated_parameters(executable, &parameters)
 }
 
-pub(super) fn rollback_failed_install(
-    profile: &std::path::Path,
-    flags: &[String],
-) -> Result<(), String> {
+pub fn rollback_failed_install(profile: &std::path::Path, flags: &[String]) -> Result<(), String> {
     use winreg::{
         enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
         RegKey,

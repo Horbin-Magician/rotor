@@ -250,11 +250,11 @@ pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
         cx.new(|cx| Root::new(view, window, cx))
     })
     .map_err(|error| error.to_string())?;
-    if let Err(error) = rotor_platform::desktop::set_dock_visible(true) {
-        log::warn!("Application policy: {error}");
-    }
     #[cfg(target_os = "macos")]
     {
+        if let Err(error) = rotor_platform::desktop::set_dock_visible(true) {
+            log::warn!("Application policy: {error}");
+        }
         // Apply the icon after the accessory-to-regular transition creates the Dock tile.
         if let Err(error) = rotor_platform::desktop::set_application_icon(include_bytes!(
             "../../../assets/icons/icon.icns"
@@ -313,6 +313,7 @@ pub(crate) fn show_search(cx: &mut App) -> Result<(), String> {
     let services = cx.global::<ShellState>().services.clone();
     let handle = cx
         .open_window(placement::search_options(cx), |window, cx| {
+            #[cfg(target_os = "macos")]
             if let Err(error) = raw_window_handle::HasWindowHandle::window_handle(window)
                 .map_err(|error| error.to_string())
                 .and_then(rotor_platform::overlay::configure_text_entry_panel)

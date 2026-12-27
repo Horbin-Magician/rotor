@@ -23,54 +23,31 @@ pub fn open_url(value: &str) -> Result<(), String> {
 
 /// Sets the running application's icon, including launches outside an app bundle.
 #[cfg(target_os = "macos")]
-pub fn set_application_icon(bytes: &[u8]) -> Result<(), String> {
-    native::set_application_icon(bytes)
-}
+pub use native::set_application_icon;
 
-pub fn configure_background_application() -> Result<(), String> {
-    set_dock_visible(false)
-}
+/// Changes the macOS application policy on the desktop main thread.
+#[cfg(target_os = "macos")]
+pub use native::set_dock_visible;
 
-/// Changes the macOS application policy; call from the desktop main thread.
-pub fn set_dock_visible(visible: bool) -> Result<(), String> {
-    native::set_dock_visible(visible)
-}
-
-pub fn show_startup_error(message: &str) {
-    native::show_startup_error(message)
-}
+pub use native::show_startup_error;
 
 /// Keep the OS from blocking this process in a modal error dialog when a
 /// corrupt executable or missing file is encountered. Intended for the
 /// unattended recovery launcher, which reports failures itself.
 #[cfg(target_os = "windows")]
-pub fn suppress_error_dialogs() {
-    native::suppress_error_dialogs()
-}
+pub use native::suppress_error_dialogs;
 
 #[cfg(target_os = "windows")]
-pub fn is_elevated() -> bool {
-    native::is_elevated()
-}
+pub use native::is_elevated;
 
 #[cfg(target_os = "windows")]
-pub fn launch_elevated(executable: &std::path::Path, arguments: &[String]) -> Result<(), String> {
-    native::launch_elevated(executable, arguments)
-}
+pub use native::launch_elevated;
 
 #[cfg(target_os = "windows")]
-pub fn launch_update_installer(
-    executable: &std::path::Path,
-    profile: &std::path::Path,
-    flags: &[String],
-) -> Result<(), String> {
-    native::launch_update_installer(executable, profile, flags)
-}
+pub use native::launch_update_installer;
 
 #[cfg(target_os = "windows")]
-pub fn rollback_failed_install(profile: &std::path::Path, flags: &[String]) -> Result<(), String> {
-    native::rollback_failed_install(profile, flags)
-}
+pub use native::rollback_failed_install;
 
 #[cfg(test)]
 mod tests {

@@ -1,9 +1,11 @@
 use std::path::Path;
 
-pub const STARTUP_NAME: &str = rotor_common::native_app::STARTUP_NAME;
+#[cfg(target_os = "windows")]
+use rotor_common::native_app::STARTUP_NAME;
 
 /// Windows argv quoting, not shell quoting.
-pub fn quote_argument(argument: &str) -> Result<String, String> {
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn quote_argument(argument: &str) -> Result<String, String> {
     if argument.contains('\0') {
         return Err("Launch argument contains NUL".into());
     }
@@ -28,8 +30,8 @@ pub fn quote_argument(argument: &str) -> Result<String, String> {
     Ok(quoted)
 }
 
-pub fn command_line(executable: &Path, arguments: &[String]) -> Result<String, String> {
-    #[cfg(target_os = "windows")]
+#[cfg(target_os = "windows")]
+fn command_line(executable: &Path, arguments: &[String]) -> Result<String, String> {
     let executable = dunce::simplified(executable);
     let executable = executable
         .to_str()

@@ -15,7 +15,7 @@ pub(super) fn open_url(url: &url::Url) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn set_application_icon(bytes: &[u8]) -> Result<(), String> {
+pub fn set_application_icon(bytes: &[u8]) -> Result<(), String> {
     let main =
         MainThreadMarker::new().ok_or("Application icon must be changed on the main thread")?;
     let data = NSData::with_bytes(bytes);
@@ -27,7 +27,7 @@ pub(super) fn set_application_icon(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn set_dock_visible(visible: bool) -> Result<(), String> {
+pub fn set_dock_visible(visible: bool) -> Result<(), String> {
     let main =
         MainThreadMarker::new().ok_or("Application policy must be changed on the main thread")?;
     let application = NSApplication::sharedApplication(main);
@@ -42,7 +42,7 @@ pub(super) fn set_dock_visible(visible: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn show_startup_error(message: &str) {
+pub fn show_startup_error(message: &str) {
     if let Some(main) = MainThreadMarker::new() {
         NSApplication::sharedApplication(main);
         let alert = NSAlert::new(main);
