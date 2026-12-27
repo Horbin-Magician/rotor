@@ -28,11 +28,24 @@ See [validation status](doc/validation-status.md) for executed checks, installat
 results and pending manual acceptance. A CI matrix entry is not platform acceptance.
 
 Rotor keeps its version-independent name and `.rotor` production profile path,
-with no 2.x import or in-place upgrade. Publishing and stable/preview promotion
-follow the [release operations](native/release-operations.md).
+with no 2.x import or in-place upgrade. Both app identities check the
+`native-update.json` attached to the latest GitHub release.
 
 Current [native interface screenshots](doc/screenshots/README.md) show search,
 annotation, translation and settings using synthetic data.
+
+## Code structure
+
+[`rotor-ui`](crates/rotor-ui/src) handles input and rendering and submits work to
+[`rotor-runtime`](crates/rotor-runtime/src/services.rs). Workers return typed
+`RuntimeEvent` values. [`rotor-desktop`](crates/rotor-desktop/src/dispatch.rs)
+owns windows and checks request and window identities before delivering results.
+
+| Workflow | Responsibilities |
+| --- | --- |
+| Settings | The runtime orders writes. `rotor-common` atomically replaces the TOML file before publishing the new shared snapshot. |
+| Capture and pins | `rotor-platform` calls native APIs. `rotor-screenshot` coordinates capture, region detection, OCR, recording and pin storage. `rotor-canvas` handles annotations and composition. |
+| Search, translation and updates | `rotor-searcher` manages indexing and pagination. `rotor-translator` handles translation and chat. `rotor-updater` verifies updates and hands off installation. |
 
 ## Development
 
@@ -95,27 +108,17 @@ In development mode, Ctrl+Alt+Shift+G opens Settings. Pin defaults are S to save
 ```powershell
 cargo run -p xtask -- build
 cargo run -p xtask -- stage target/native-stage
+cargo run -p xtask -- verify target/native-stage
 $env:NSIS_MAKENSIS = 'C:/Program Files (x86)/NSIS/makensis.exe'
 cargo run -p xtask -- package target/native-stage target/native-package
 ```
 
 Use new stage/package directories. For production identity, pass `--production` to both build and stage. Follow [native/README.md](native/README.md) for signatures, native update recovery and silent installation checks.
 
-The root Cargo workspace version is authoritative:
-
-```powershell
-cargo run -p xtask -- version
-cargo run -p xtask -- set-version 3.0.0 --dry-run
-```
-
-After committing `doc/releases/<version>.md` and completing release checks, run
-`python3 scripts/bump-version.py 3.0.1` to update the workspace version and lockfile,
-commit, tag and push the current branch plus that tag to `origin`. Use `python`
-on Windows. `--dry-run` previews the operation; `--no-push` keeps it local.
-GitHub Actions creates a draft; publish it manually after review.
-The lower-level `xtask set-version` command still only edits version files.
-If the requested version already matches the workspace, the script tags and
-pushes the current commit without creating another version commit.
+The root `Cargo.toml` defines the version. Run `cargo run -p xtask -- version` to inspect it.
+Commit `doc/releases/<version>.md` before running `scripts/bump-version.py` as described in
+[release operations](native/release-operations.md). The default operation commits, tags
+and pushes. Use `--dry-run` to preview or `--no-push` to keep the release local.
 
 ## Contributing and license
 

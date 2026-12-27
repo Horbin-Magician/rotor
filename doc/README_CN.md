@@ -28,9 +28,19 @@
 CI 矩阵中的平台配置不能作为该平台实际验收通过的依据。
 
 Rotor 保持统一的产品名称和不含版本号的 `rotor` 标识，正式资料目录仍为 `.rotor`，不提供 2.x 导入或覆盖升级。
-公开发布及 stable/preview 推广见[发布操作说明](../native/release-operations.md)。
+开发版和正式版均从 GitHub 最新发布版本的 `native-update.json` 检查更新。
 
 使用合成资料拍摄的[原生界面截图](screenshots/README.md)展示了当前搜索、截图标注、翻译和设置界面。
+
+## 代码结构
+
+[`rotor-ui`](../crates/rotor-ui/src) 处理输入和绘制，向 [`rotor-runtime`](../crates/rotor-runtime/src/services.rs) 提交任务。工作线程通过 `RuntimeEvent` 返回结果。[`rotor-desktop`](../crates/rotor-desktop/src/dispatch.rs) 管理窗口，按请求和窗口身份分发事件，丢弃过期结果。
+
+| 工作流 | 职责分工 |
+| --- | --- |
+| 设置 | 运行时按顺序提交修改，`rotor-common` 原子写入 TOML。写入成功后才发布共享配置快照。 |
+| 截图与贴图 | `rotor-platform` 调用系统接口，`rotor-screenshot` 负责抓屏任务、区域检测、OCR、录制和贴图存储，`rotor-canvas` 负责标注与合成。 |
+| 搜索、翻译、更新 | `rotor-searcher` 管理索引与分页，`rotor-translator` 处理翻译与对话，`rotor-updater` 验证更新并交给系统安装。 |
 
 ## 开发
 
@@ -46,7 +56,7 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-应用及共享 crate 均位于 `crates/`，模型与图标位于 `assets/`；`xtask/` 管理版本、暂存、打包与签名，`native/` 保存分发配方。
+应用和共享库位于 `crates/`，模型与图标位于 `assets/`。`xtask/` 管理版本、暂存、打包与签名，`native/` 保存分发配方。
 
 开发身份默认使用 `.rotor-dev`。正式身份使用 `.rotor`，通过 `production` feature 启用。可用 `--data-dir` 或 `ROTOR_DATA_DIR` 指定资料目录。
 
@@ -93,30 +103,14 @@ Rotor 仅在需要时检测全局修饰键的按下和松开，不记录输入�
 ```powershell
 cargo run -p xtask -- build
 cargo run -p xtask -- stage target/native-stage
+cargo run -p xtask -- verify target/native-stage
 $env:NSIS_MAKENSIS = 'C:/Program Files (x86)/NSIS/makensis.exe'
 cargo run -p xtask -- package target/native-stage target/native-package
 ```
 
 暂存和包目录必须是新目录。正式身份需同时给 build 和 stage 传入 `--production`。签名、原生更新恢复及静默安装检查见[分发说明](../native/README.md)。
 
-版本以根 Cargo workspace 为准：
-
-```powershell
-cargo run -p xtask -- version
-cargo run -p xtask -- set-version 3.0.0 --dry-run
-```
-
-提交 `doc/releases/<版本号>.md` 并完成发布检查后，一行命令发版：
-
-```powershell
-python scripts/bump-version.py 3.0.1
-```
-
-脚本修改 workspace 版本及 Cargo.lock，自动提交、打 tag，并将当前分支及该 tag
-推送到 origin。macOS 使用 `python3`；`--dry-run` 仅预览，`--no-push` 仅创建本地提交和 tag。
-GitHub Actions 收到 tag 后创建 Release 草稿，人工审核后手动发布。
-若版本号已与 workspace 一致（如首次发布 `3.0.0`），脚本检查 Cargo.lock 一致性后，直接为当前提交打 tag 并推送，不再创建版本提交。
-底层 `xtask set-version` 仍只修改版本文件。详见[发布操作说明](../native/release-operations.md)。
+版本以根 `Cargo.toml` 为准。运行 `cargo run -p xtask -- version` 查看当前版本。发布前先提交 `doc/releases/<版本号>.md`，再按[发布操作说明](../native/release-operations.md)运行 `scripts/bump-version.py`。默认操作会提交、打标签并推送。用 `--dry-run` 预览，或用 `--no-push` 仅在本地执行。
 
 ## 贡献与许可证
 
