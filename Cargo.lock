@@ -6622,15 +6622,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
 dependencies = [
  "filtra",
- "gif 0.14.2",
- "image-webp",
  "log",
  "pico-args",
  "rgb",
  "svgtypes 0.16.2",
  "tiny-skia 0.12.0",
  "usvg 0.51.0",
- "zune-jpeg 0.5.15",
 ]
 
 [[package]]
@@ -8851,7 +8848,6 @@ dependencies = [
  "base64 0.23.1",
  "data-url",
  "filtra_types",
- "flate2",
  "fontdb 0.24.0",
  "harfrust 0.16.2",
  "imagesize 0.15.0",

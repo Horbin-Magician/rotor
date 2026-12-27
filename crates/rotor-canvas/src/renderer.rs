@@ -32,7 +32,7 @@ impl Renderer {
     /// Use only the given faces. usvg's default selector falls back to the
     /// generic serif family, so both generic families are mapped to the
     /// resolved family and the SVG requests it by name.
-    pub fn with_fonts(mut fonts: usvg::fontdb::Database) -> Result<Self, String> {
+    fn with_fonts(mut fonts: usvg::fontdb::Database) -> Result<Self, String> {
         let fallback = fonts
             .faces()
             .flat_map(|face| &face.families)
@@ -55,9 +55,6 @@ impl Renderer {
             fonts: Some(usvg::FontdbResolver::new(move || fonts)),
             font_family,
         })
-    }
-    pub fn font_family(&self) -> &str {
-        &self.font_family
     }
 
     /// Render the current crop at its requested physical viewport/export size.
@@ -551,7 +548,7 @@ mod tests {
                 .any(|(family, _)| family == FONT_FAMILY)
         }) {
             assert_eq!(
-                Renderer::with_system_fonts().unwrap().font_family(),
+                Renderer::with_system_fonts().unwrap().font_family,
                 FONT_FAMILY
             );
         }
@@ -587,8 +584,8 @@ mod tests {
         let mut only = usvg::fontdb::Database::new();
         only.load_font_source(face.source.clone());
         let renderer = Renderer::with_fonts(only).unwrap();
-        assert_ne!(renderer.font_family(), FONT_FAMILY);
-        assert_eq!(renderer.font_family(), expected);
+        assert_ne!(renderer.font_family, FONT_FAMILY);
+        assert_eq!(renderer.font_family, expected);
         let mut scene = scene(128, 64);
         scene.annotations.push(Annotation::Text {
             origin: ImagePoint { x: 5., y: 5. },
@@ -598,7 +595,7 @@ mod tests {
         });
         let markup = svg(
             &scene,
-            renderer.font_family(),
+            &renderer.font_family,
             &RgbaImage::new(scene.size.width, scene.size.height),
         );
         assert!(markup.contains(&format!("font-family=\"{}\"", escaped(&expected))));

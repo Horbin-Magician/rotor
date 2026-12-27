@@ -6,7 +6,8 @@ publish = false
 
 [dependencies]
 image.workspace = true
-resvg = "=0.51.0"
+# Annotations generate plain SVG paths and text. The source bitmap is composed separately.
+resvg = { version = "=0.51.0", default-features = false, features = ["system-fonts", "memmap-fonts"] }
 serde.workspace = true
 
 [dev-dependencies]
