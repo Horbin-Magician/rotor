@@ -67,7 +67,7 @@ impl Services {
                         .map_err(|error| error.to_string()),
                     permissions: rotor_platform::sys_util::get_permission_statuses(),
                     autostart: rotor_platform::startup::enabled(&executable, &args),
-                    ocr_loaded: rotor_screenshot::img_util::ocr_cache_loaded(),
+                    ocr_loaded: crate::ocr_cache_loaded(),
                 })
             },
             |id, result| RuntimeEvent::Overview { id, result },

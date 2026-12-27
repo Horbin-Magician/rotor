@@ -100,7 +100,7 @@ impl PreparedScreenshot {
 }
 
 impl rotor_runtime::CapturePixels for PreparedCapture {
-    fn pixels(&self) -> (&[u8], u32, u32, rotor_runtime::PixelFormat) {
+    fn bgra(&self) -> (&[u8], u32, u32) {
         (
             self.image
                 .render
@@ -108,7 +108,6 @@ impl rotor_runtime::CapturePixels for PreparedCapture {
                 .expect("capture has one frame"),
             self.image.width,
             self.image.height,
-            rotor_runtime::PixelFormat::Bgra,
         )
     }
 }

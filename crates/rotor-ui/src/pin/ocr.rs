@@ -156,7 +156,7 @@ impl PinView {
                 };
                 session.render_task = None;
                 match result.and_then(|image| {
-                    this.services.recognize_text_cancellable(
+                    this.services.recognize_text(
                         pin_id,
                         revision,
                         image,

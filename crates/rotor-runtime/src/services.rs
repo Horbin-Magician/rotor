@@ -2,11 +2,11 @@
 //! window lookup and generation checks, never a worker or an IPC string router.
 use crate::pins::{PinCommand, PinService};
 use async_channel::{Receiver, Sender};
-use image::{DynamicImage, RgbaImage};
+use image::RgbaImage;
 use rotor_common::{Config, ConfigService, ResourceLocator};
 use rotor_screenshot::{
-    img_util::{self, TextResult},
     monitor::{self, MonitorConfig},
+    ocr::TextResult,
 };
 use rotor_searcher::{
     IndexState, QueryId, SearchBatch, SearchIconBatch, SearchIndexStatus, Searcher,

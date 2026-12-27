@@ -6,15 +6,6 @@ impl Services {
         pin_id: u32,
         revision: u64,
         image: Arc<RgbaImage>,
-    ) -> Result<OperationId, String> {
-        self.recognize_text_cancellable(pin_id, revision, image, crate::CancellationFlag::default())
-    }
-
-    pub fn recognize_text_cancellable(
-        &self,
-        pin_id: u32,
-        revision: u64,
-        image: Arc<RgbaImage>,
         cancelled: crate::CancellationFlag,
     ) -> Result<OperationId, String> {
         let root = self
@@ -27,12 +18,8 @@ impl Services {
         self.spawn_ocr_job(
             cancelled,
             move || {
-                img_util::img2text_cancellable(
-                    &root,
-                    &DynamicImage::ImageRgba8(Arc::unwrap_or_clone(image)),
-                    || work_cancelled.is_cancelled(),
-                )
-                .map_err(|error| error.to_string())
+                rotor_screenshot::ocr::recognize(&root, &image, || work_cancelled.is_cancelled())
+                    .map_err(|error| error.to_string())
             },
             move |id, result| RuntimeEvent::OcrFinished {
                 id,

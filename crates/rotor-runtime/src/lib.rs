@@ -2,18 +2,17 @@ mod cancellation;
 mod pins;
 pub use cancellation::{Cancellation, CancellationFlag};
 pub mod quick;
-pub mod services;
+mod services;
 pub mod shortcuts;
 mod updates;
 pub use pins::{PinEvent, PinExportTarget, RestoredPins};
 pub use quick::QuickAction;
 pub use rotor_platform::sys_util::Permission;
-pub use rotor_screenshot::img_util::TextResult as OcrTextResult;
-pub use rotor_screenshot::img_util::{
-    ocr_cache_loaded, CapturePixels, PixelFormat, PixelView, OCR_MODEL_FILES,
+pub use rotor_screenshot::detection::CapturePixels;
+pub use rotor_screenshot::monitor::{
+    current_configs as current_monitor_configs, BgraCapture, MonitorConfig,
 };
-pub use rotor_screenshot::monitor::BgraCapture;
-pub use rotor_screenshot::monitor::{current_configs as current_monitor_configs, MonitorConfig};
+pub use rotor_screenshot::ocr::{ocr_cache_loaded, TextResult as OcrTextResult, OCR_MODEL_FILES};
 pub use rotor_screenshot::pin_store::source_crop as pin_source_crop;
 pub use rotor_screenshot::recorder::{
     AudioMix, ExportFormat, ExportProgress, GifPreset, DEFAULT_RECORD_FPS, FULL_VOLUME,

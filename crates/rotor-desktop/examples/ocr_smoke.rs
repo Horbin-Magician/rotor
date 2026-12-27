@@ -83,7 +83,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ))?;
     assert_eq!(image.as_ref(), expected.as_ref());
     drop(expected);
-    let request = services.recognize_text(7, 42, image)?;
+    let request =
+        services.recognize_text(7, 42, image, rotor_runtime::CancellationFlag::default())?;
     let (sender, receiver) = mpsc::channel();
     let bridge = std::thread::spawn(move || {
         while let Ok(event) = events.recv_blocking() {

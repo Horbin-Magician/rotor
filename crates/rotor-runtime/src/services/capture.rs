@@ -1,10 +1,6 @@
 use super::*;
 
 impl Services {
-    pub fn capture(&self) -> Result<OperationId, String> {
-        self.capture_after_overlay_change(true, std::time::Instant::now())
-    }
-
     pub fn start_long_capture(
         &self,
         id: OperationId,
@@ -75,17 +71,9 @@ impl Services {
         self.runtime()
             .spawn_blocking(move || {
                 let _permit = permit;
-                Ok(img_util::detect_pixels_cancellable(image.as_ref(), || {
+                rotor_screenshot::detection::detect_rectangles(image.as_ref(), || {
                     !current.is_current(session)
-                })?
-                .into_iter()
-                .map(|(x, y, width, height)| rotor_canvas::ImageRect {
-                    x,
-                    y,
-                    width,
-                    height,
                 })
-                .collect())
             })
             .await
             .map_err(|error| error.to_string())?

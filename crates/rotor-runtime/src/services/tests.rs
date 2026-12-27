@@ -649,11 +649,15 @@ fn capture_uses_its_own_worker_when_background_capacity_is_saturated() {
         .clone()
         .try_acquire_many_owned(BACKGROUND_LIMIT as u32)
         .unwrap();
-    let id = services.capture().unwrap();
+    let id = services
+        .capture_after_overlay_change(true, std::time::Instant::now())
+        .unwrap();
     assert!(services.capture_id.is_current(id));
     services.shutdown();
     let cancelled = services.capture_id.current();
-    assert!(services.capture().is_err());
+    assert!(services
+        .capture_after_overlay_change(true, std::time::Instant::now())
+        .is_err());
     assert_eq!(services.capture_id.current(), cancelled);
 }
 
