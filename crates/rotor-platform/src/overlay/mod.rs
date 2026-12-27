@@ -10,13 +10,11 @@ use macos as native;
 #[cfg(target_os = "windows")]
 use windows as native;
 
-use raw_window_handle::{RawWindowHandle, WindowHandle};
+use raw_window_handle::WindowHandle;
 
 /// Queue a native caption drag without entering the Win32 move loop in a UI borrow.
 #[cfg(target_os = "windows")]
-pub fn start_window_move(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::start_window_move(handle)
-}
+pub use native::start_window_move;
 
 /// Current cursor in the same top-left, physical coordinate space as pin bounds.
 /// Read independently of window geometry: drag events can be replayed after a
@@ -29,66 +27,40 @@ pub fn screen_cursor_position(scale: f32) -> Option<(f64, f64)> {
 }
 
 /// Keep a text-entry panel above ordinary windows without covering IME candidates.
-/// macOS only; a no-op on Windows.
-pub fn configure_text_entry_panel(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::configure_text_entry_panel(handle)
-}
+#[cfg(target_os = "macos")]
+pub use native::configure_text_entry_panel;
 
 /// Give a hidden pin a taskbar entry while preserving its borderless, topmost style.
-/// Windows only; a no-op on macOS.
-pub fn enable_pin_taskbar(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::enable_pin_taskbar(handle)
-}
+#[cfg(target_os = "windows")]
+pub use native::enable_pin_taskbar;
 
 /// Enable minimization while keeping GPUI's titlebar-less pin panels undecorated.
-/// macOS only; a no-op on Windows, where `enable_pin_taskbar` adds the minimize box.
-pub fn enable_pin_minimization(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::enable_pin_minimization(handle)
-}
+#[cfg(target_os = "macos")]
+pub use native::enable_pin_minimization;
 
-pub fn window_minimized(handle: WindowHandle<'_>) -> Option<bool> {
-    native::window_minimized(handle)
-}
+pub use native::window_minimized;
 
 /// Disable DWM transitions before a pin is first shown, including minimize/restore.
-/// Windows only; a no-op on macOS.
-pub fn disable_window_animation(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::disable_window_animation(handle)
-}
+#[cfg(target_os = "windows")]
+pub use native::disable_window_animation;
 
 /// Keep overlays rectangular: disable DWM rounding on Windows and remove
 /// AppKit's titled decoration on macOS while preserving client geometry.
-pub fn disable_window_rounding(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::disable_window_rounding(handle)
-}
+pub use native::disable_window_rounding;
 
-/// Use DWM's smaller corner radius for compact floating windows such as pins.
-/// Windows only; a no-op on macOS.
-pub fn use_small_window_corners(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::use_small_window_corners(handle)
-}
-
-pub fn settle_desktop() -> Result<(), String> {
-    native::settle_desktop()
-}
+pub use native::settle_desktop;
 
 /// Activate a visible overlay without restoring or changing its calibrated bounds.
 #[cfg(target_os = "windows")]
-pub fn activate_window_in_place(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::activate_window_in_place(handle)
-}
+pub use native::activate_window_in_place;
 
 /// Synchronously service a hidden window's paint on its owning UI thread.
 /// Call outside any UI framework borrow: the paint path re-enters the window's
 /// renderer. The caller obtains the raw handle immediately before this call
 /// and must keep the owning window alive until it returns.
-pub fn paint_hidden_window(handle: RawWindowHandle) -> Result<(), String> {
-    native::paint_hidden_window(handle)
-}
+pub use native::paint_hidden_window;
 
-pub fn pointer_capture(handle: WindowHandle<'_>, capture: bool) -> Result<(), String> {
-    native::pointer_capture(handle, capture)
-}
+pub use native::pointer_capture;
 
 pub fn set_client_bounds(
     handle: WindowHandle<'_>,
@@ -106,43 +78,23 @@ pub fn set_client_bounds(
 
 /// Fit a capture mask to the entire display, including the menu bar and Dock.
 #[cfg(target_os = "macos")]
-pub fn fit_capture_screen(handle: WindowHandle<'_>, display_id: u32) -> Result<(), String> {
-    native::fit_capture_screen(handle, display_id)
-}
+pub use native::fit_capture_screen;
 
-pub fn hide_window(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::hide_window(handle)
-}
+pub use native::hide_window;
 
-pub fn show_window(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::show_window(handle)
-}
+pub use native::show_window;
 
 /// Native visibility flag only; does not prove compositor presentation or scanout.
-pub fn window_visible(handle: WindowHandle<'_>) -> Result<bool, String> {
-    native::window_visible(handle)
-}
+pub use native::window_visible;
 
 /// Exclude a floating control window from OS screen capture when supported.
-pub fn exclude_from_capture(handle: WindowHandle<'_>) -> Result<(), String> {
-    native::exclude_from_capture(handle)
-}
+pub use native::exclude_from_capture;
 
 #[cfg(target_os = "windows")]
-pub fn client_origin(handle: WindowHandle<'_>) -> Result<(i32, i32), String> {
-    native::client_origin(handle)
-}
+pub use native::client_origin;
 
 #[cfg(target_os = "windows")]
-pub fn fit_client_bounds(
-    handle: WindowHandle<'_>,
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-) -> Result<(), String> {
-    native::fit_client_bounds(handle, x, y, width, height)
-}
+pub use native::fit_client_bounds;
 
 /// Physical-pixel screen rectangle: left, top, width, height.
 pub type ScreenRect = (i32, i32, u32, u32);

@@ -10,7 +10,7 @@ use macos as native;
 #[cfg(target_os = "windows")]
 use windows as native;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MonitorConfig {
     /// Quartz display ID on macOS; low 32 bits of HMONITOR on Windows.
     /// Matches the existing capture records and the shell's GPUI display lookup.
@@ -40,9 +40,7 @@ pub fn pixel_origin_offset(config: &MonitorConfig) -> (i32, i32) {
     }
 }
 
-pub fn current_configs() -> Result<Vec<MonitorConfig>, String> {
-    native::current_configs()
-}
+pub use native::current_configs;
 
 /// Re-read native geometry immediately before the worker captures pixels.
 pub fn validate_capture_monitor(expected: &MonitorConfig) -> Result<(), String> {

@@ -14,9 +14,7 @@ mod system;
 #[cfg(target_os = "windows")]
 mod tray_menu;
 
-pub(crate) use shell::{
-    ShellState, WindowRole, WindowSlot, WindowView, publish_warning, show_settings,
-};
+pub(crate) use shell::{ShellState, WindowRole, WindowView, publish_warning, show_settings};
 
 use futures::future::{Either, select};
 use gpui_kit::*;

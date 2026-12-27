@@ -38,7 +38,7 @@ pub(crate) enum WindowView {
 pub(crate) struct WindowSlot {
     pub(crate) window: AnyWindowHandle,
     pub(crate) view: WindowView,
-    pub(crate) _appearance: Option<Subscription>,
+    _appearance: Option<Subscription>,
 }
 
 pub(crate) struct ShellState {
@@ -92,13 +92,8 @@ impl ShellState {
             })
     }
 
-    pub(crate) fn register(
-        &mut self,
-        role: WindowRole,
-        window: &Window,
-        view: WindowView,
-        appearance: Option<Subscription>,
-    ) {
+    pub(crate) fn register(&mut self, role: WindowRole, window: &mut Window, view: WindowView) {
+        let appearance = (!matches!(role, WindowRole::Pin(_))).then(|| observe_theme(window));
         self.windows.insert(
             role,
             WindowSlot {
@@ -152,12 +147,25 @@ pub(crate) fn apply_theme(config: &Config, cx: &mut App) {
 }
 
 /// Windows that follow the system re-sync when the OS appearance changes.
-pub(crate) fn observe_theme(window: &mut Window) -> Subscription {
+fn observe_theme(window: &mut Window) -> Subscription {
     window.observe_window_appearance(|window, cx| {
         if cx.global::<ShellState>().config.theme() == rotor_common::Theme::System {
             Theme::sync_system_appearance(Some(window), cx);
         }
     })
+}
+
+/// GPUI can restore a hidden window's initial placement on first activation.
+/// Keep the physical bounds already applied to masks and pins on Windows.
+pub(crate) fn activate_overlay(window: &mut Window) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    rotor_platform::overlay::activate_window_in_place(
+        raw_window_handle::HasWindowHandle::window_handle(window)
+            .map_err(|error| error.to_string())?,
+    )?;
+    #[cfg(target_os = "macos")]
+    window.activate_window();
+    Ok(())
 }
 
 pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
@@ -195,7 +203,6 @@ pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
-        let appearance = observe_theme(window);
         let view = cx.new(|cx| {
             rotor_ui::SettingsView::new(config, services, window, cx)
                 .with_development_shortcuts(development_shortcuts)
@@ -245,7 +252,6 @@ pub(crate) fn show_settings(cx: &mut App) -> Result<(), String> {
             WindowRole::Settings,
             window,
             WindowView::Settings(view.downgrade()),
-            Some(appearance),
         );
         cx.new(|cx| Root::new(view, window, cx))
     })
@@ -281,13 +287,11 @@ pub(crate) fn show_translator(cx: &mut App) -> Result<(), String> {
     cx.open_window(
         placement::utility_options(size(px(392.), px(420.)), cx),
         |window, cx| {
-            let appearance = observe_theme(window);
             let view = cx.new(|cx| rotor_ui::TranslatorView::new(services, window, cx));
             cx.global_mut::<ShellState>().register(
                 WindowRole::Translator,
                 window,
                 WindowView::Translator(view.downgrade()),
-                Some(appearance),
             );
             cx.new(|cx| Root::new(view, window, cx))
         },
@@ -320,13 +324,11 @@ pub(crate) fn show_search(cx: &mut App) -> Result<(), String> {
             {
                 log::warn!("Failed to configure search panel level: {error}");
             }
-            let appearance = observe_theme(window);
             let view = cx.new(|cx| rotor_ui::SearchView::new(services, window, cx));
             cx.global_mut::<ShellState>().register(
                 WindowRole::Search,
                 window,
                 WindowView::Search(view.downgrade()),
-                Some(appearance),
             );
             cx.new(|cx| Root::new(view, window, cx))
         })

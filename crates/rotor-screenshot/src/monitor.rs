@@ -1,4 +1,4 @@
-pub use rotor_platform::monitor::MonitorConfig;
+pub use rotor_platform::monitor::{current_configs, MonitorConfig};
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -121,7 +121,7 @@ impl CapturePool {
             let (reply, receiver) = mpsc::channel();
             self.workers[&monitor.id]
                 .try_send(CaptureJob {
-                    monitor: monitor.clone(),
+                    monitor: *monitor,
                     reply,
                     deadline,
                     cancelled: cancel.0.clone(),
@@ -181,17 +181,11 @@ pub struct RegionCapture {
 
 impl RegionCapture {
     pub fn new(monitor: MonitorConfig, rect: rotor_canvas::ImageRect) -> Result<Self, String> {
-        if rect.width == 0
-            || rect.height == 0
-            || rect
-                .x
-                .checked_add(rect.width)
-                .is_none_or(|x| x > monitor.width)
-            || rect
-                .y
-                .checked_add(rect.height)
-                .is_none_or(|y| y > monitor.height)
-        {
+        let size = rotor_canvas::ImageSize {
+            width: monitor.width,
+            height: monitor.height,
+        };
+        if rect.clipped(size) != Some(rect) {
             return Err("Long capture selection is outside the display".into());
         }
         Ok(Self {
@@ -240,43 +234,6 @@ impl RegionCapture {
     }
 }
 
-/// Crop a BGRA capture to an RGBA image.
-pub fn crop_bgra(
-    capture: &BgraCapture,
-    rect: rotor_canvas::ImageRect,
-) -> Result<image::RgbaImage, String> {
-    if rect.width == 0
-        || rect.height == 0
-        || rect
-            .x
-            .checked_add(rect.width)
-            .is_none_or(|x| x > capture.width)
-        || rect
-            .y
-            .checked_add(rect.height)
-            .is_none_or(|y| y > capture.height)
-        || capture.bytes.len() as u64 != u64::from(capture.width) * u64::from(capture.height) * 4
-    {
-        return Err("Long capture selection is outside the display".into());
-    }
-    let stride = capture.width as usize * 4;
-    let row = rect.width as usize * 4;
-    let mut bytes = Vec::with_capacity(row * rect.height as usize);
-    for y in rect.y as usize..(rect.y + rect.height) as usize {
-        let start = y * stride + rect.x as usize * 4;
-        bytes.extend_from_slice(&capture.bytes[start..start + row]);
-    }
-    for pixel in bytes.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    image::RgbaImage::from_raw(rect.width, rect.height, bytes)
-        .ok_or_else(|| "Invalid long capture region".into())
-}
-
-pub fn current_configs() -> Result<Vec<MonitorConfig>, String> {
-    rotor_platform::monitor::current_configs()
-}
-
 pub fn sorted_configs(mut configs: Vec<MonitorConfig>) -> Vec<MonitorConfig> {
     configs.sort_by_key(|config| config.id);
     configs
@@ -292,25 +249,6 @@ fn capture_timeout_message(completed: usize, worker_count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crop_uses_physical_region_and_converts_channels() {
-        let capture = BgraCapture {
-            width: 2,
-            height: 2,
-            bytes: vec![1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255],
-        };
-        let rect = |x, width| rotor_canvas::ImageRect {
-            x,
-            y: 0,
-            width,
-            height: 2,
-        };
-        let image = crop_bgra(&capture, rect(1, 1)).unwrap();
-        assert_eq!(image.as_raw(), &[6, 5, 4, 255, 12, 11, 10, 255]);
-        assert!(crop_bgra(&capture, rect(u32::MAX, 2)).is_err());
-        assert!(crop_bgra(&capture, rect(1, 2)).is_err());
-    }
 
     #[test]
     fn cancelled_and_expired_jobs_do_not_wait_for_a_stalled_capture() {

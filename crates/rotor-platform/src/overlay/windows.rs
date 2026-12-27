@@ -1,7 +1,7 @@
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use windows::Win32::Foundation::HWND;
 
-pub(super) fn start_window_move(handle: WindowHandle<'_>) -> Result<(), String> {
+pub fn start_window_move(handle: WindowHandle<'_>) -> Result<(), String> {
     use windows::Win32::{
         Foundation::{LPARAM, POINT, WPARAM},
         UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, HTCAPTION, SC_MOVE, WM_SYSCOMMAND},
@@ -37,12 +37,7 @@ pub(super) fn screen_cursor_position(_scale: f32) -> Option<(f64, f64)> {
     Some((x as f64, y as f64))
 }
 
-/// Window levels are an AppKit concept; GPUI's popup style already stays above IME windows.
-pub(super) fn configure_text_entry_panel(_handle: WindowHandle<'_>) -> Result<(), String> {
-    Ok(())
-}
-
-pub(super) fn enable_pin_taskbar(handle: WindowHandle<'_>) -> Result<(), String> {
+pub fn enable_pin_taskbar(handle: WindowHandle<'_>) -> Result<(), String> {
     use windows::Win32::{
         Foundation::{GetLastError, SetLastError, WIN32_ERROR},
         UI::WindowsAndMessaging::{
@@ -74,12 +69,7 @@ pub(super) fn enable_pin_taskbar(handle: WindowHandle<'_>) -> Result<(), String>
     Ok(())
 }
 
-/// `enable_pin_taskbar` already adds WS_MINIMIZEBOX; there is no separate style mask step.
-pub(super) fn enable_pin_minimization(_handle: WindowHandle<'_>) -> Result<(), String> {
-    Ok(())
-}
-
-pub(super) fn window_minimized(handle: WindowHandle<'_>) -> Option<bool> {
+pub fn window_minimized(handle: WindowHandle<'_>) -> Option<bool> {
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
     let hwnd = hwnd(handle).ok()?;
     // Hidden windows are still being initialized; retain their saved state.
@@ -90,7 +80,7 @@ pub(super) fn window_minimized(handle: WindowHandle<'_>) -> Option<bool> {
     }
 }
 
-pub(super) fn disable_window_animation(handle: WindowHandle<'_>) -> Result<(), String> {
+pub fn disable_window_animation(handle: WindowHandle<'_>) -> Result<(), String> {
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
     let hwnd = hwnd(handle)?;
     let disable: i32 = 1;
@@ -105,22 +95,12 @@ pub(super) fn disable_window_animation(handle: WindowHandle<'_>) -> Result<(), S
     .map_err(|error| error.to_string())
 }
 
-pub(super) fn disable_window_rounding(handle: WindowHandle<'_>) -> Result<(), String> {
-    set_window_corner_preference(handle, windows::Win32::Graphics::Dwm::DWMWCP_DONOTROUND)
-}
-
-pub(super) fn use_small_window_corners(handle: WindowHandle<'_>) -> Result<(), String> {
-    set_window_corner_preference(handle, windows::Win32::Graphics::Dwm::DWMWCP_ROUNDSMALL)
-}
-
-fn set_window_corner_preference(
-    handle: WindowHandle<'_>,
-    preference: windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE,
-) -> Result<(), String> {
+pub fn disable_window_rounding(handle: WindowHandle<'_>) -> Result<(), String> {
     use windows::Win32::{
         Foundation::E_INVALIDARG,
         Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE},
     };
+    let preference = windows::Win32::Graphics::Dwm::DWMWCP_DONOTROUND;
     let hwnd = hwnd(handle)?;
     // The borrowed handle keeps the native window alive for this synchronous call.
     let result = unsafe {
@@ -138,12 +118,12 @@ fn set_window_corner_preference(
     }
 }
 
-pub(super) fn settle_desktop() -> Result<(), String> {
+pub fn settle_desktop() -> Result<(), String> {
     unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.map_err(|error| error.to_string())?;
     Ok(())
 }
 
-pub(super) fn activate_window_in_place(handle: WindowHandle<'_>) -> Result<(), String> {
+pub fn activate_window_in_place(handle: WindowHandle<'_>) -> Result<(), String> {
     use windows::Win32::UI::{
         Input::KeyboardAndMouse::{
             SendInput, SetActiveWindow, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
@@ -194,7 +174,7 @@ pub(super) fn activate_window_in_place(handle: WindowHandle<'_>) -> Result<(), S
 /// Call outside any UI framework borrow: WM_PAINT re-enters the window's
 /// renderer. The caller obtains the raw handle immediately before this call
 /// and must keep the owning window alive until it returns.
-pub(super) fn paint_hidden_window(handle: RawWindowHandle) -> Result<(), String> {
+pub fn paint_hidden_window(handle: RawWindowHandle) -> Result<(), String> {
     use windows::Win32::{
         Foundation::{LPARAM, WPARAM},
         System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
@@ -224,12 +204,9 @@ pub(super) fn paint_hidden_window(handle: RawWindowHandle) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn pointer_capture(handle: WindowHandle<'_>, capture: bool) -> Result<(), String> {
+pub fn pointer_capture(handle: WindowHandle<'_>, capture: bool) -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
-    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return Err("Expected a Windows window".into());
-    };
-    let hwnd = HWND(raw.hwnd.get() as *mut _);
+    let hwnd = hwnd(handle)?;
     unsafe {
         if capture {
             SetCapture(hwnd);
@@ -254,12 +231,9 @@ pub(super) fn set_client_bounds(
     fit_client_bounds(handle, x, y, width, height)
 }
 
-pub(super) fn hide_window(handle: WindowHandle<'_>) -> Result<(), String> {
+pub fn hide_window(handle: WindowHandle<'_>) -> Result<(), String> {
     use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindow, SW_HIDE};
-    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return Err("Expected a Windows window".into());
-    };
-    let hwnd = HWND(raw.hwnd.get() as *mut _);
+    let hwnd = hwnd(handle)?;
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
         if IsWindowVisible(hwnd).as_bool() {
@@ -269,26 +243,22 @@ pub(super) fn hide_window(handle: WindowHandle<'_>) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn window_visible(handle: WindowHandle<'_>) -> Result<bool, String> {
+pub fn window_visible(handle: WindowHandle<'_>) -> Result<bool, String> {
     use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
-    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return Err("Expected a Windows window handle".into());
-    };
-    Ok(unsafe { IsWindowVisible(HWND(raw.hwnd.get() as *mut _)).as_bool() })
+    let hwnd = hwnd(handle)?;
+    Ok(unsafe { IsWindowVisible(hwnd).as_bool() })
 }
 
-pub(super) fn show_window(handle: WindowHandle<'_>) -> Result<(), String> {
+pub fn show_window(handle: WindowHandle<'_>) -> Result<(), String> {
     use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
-    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return Err("Expected a Windows window handle".into());
-    };
+    let hwnd = hwnd(handle)?;
     unsafe {
-        let _ = ShowWindow(HWND(raw.hwnd.get() as *mut _), SW_SHOWNOACTIVATE);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     Ok(())
 }
 
-pub(super) fn exclude_from_capture(handle: WindowHandle<'_>) -> Result<(), String> {
+pub fn exclude_from_capture(handle: WindowHandle<'_>) -> Result<(), String> {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
@@ -297,18 +267,15 @@ pub(super) fn exclude_from_capture(handle: WindowHandle<'_>) -> Result<(), Strin
         .map_err(|error| error.to_string())
 }
 
-pub(super) fn client_origin(handle: WindowHandle<'_>) -> Result<(i32, i32), String> {
+pub fn client_origin(handle: WindowHandle<'_>) -> Result<(i32, i32), String> {
     use windows::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
-    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return Err("Expected a Windows window".into());
-    };
+    let hwnd = hwnd(handle)?;
     let mut origin = POINT::default();
-    unsafe { ClientToScreen(HWND(raw.hwnd.get() as *mut _), &mut origin).ok() }
-        .map_err(|error| error.to_string())?;
+    unsafe { ClientToScreen(hwnd, &mut origin).ok() }.map_err(|error| error.to_string())?;
     Ok((origin.x, origin.y))
 }
 
-pub(super) fn fit_client_bounds(
+pub fn fit_client_bounds(
     handle: WindowHandle<'_>,
     x: i32,
     y: i32,
@@ -559,12 +526,9 @@ pub(super) fn client_bounds(
 ) -> Result<(i32, i32, u32, u32), String> {
     use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetClientRect};
     let (x, y) = client_origin(handle)?;
-    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return Err("Expected a Windows window".into());
-    };
+    let hwnd = hwnd(handle)?;
     let mut rect = RECT::default();
-    unsafe { GetClientRect(HWND(raw.hwnd.get() as *mut _), &mut rect) }
-        .map_err(|error| error.to_string())?;
+    unsafe { GetClientRect(hwnd, &mut rect) }.map_err(|error| error.to_string())?;
     Ok((
         x,
         y,

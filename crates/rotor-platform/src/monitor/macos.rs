@@ -1,7 +1,7 @@
 use super::MonitorConfig;
 use core_graphics::display::{CGDisplay, CGGetActiveDisplayList};
 
-pub(super) fn current_configs() -> Result<Vec<MonitorConfig>, String> {
+pub fn current_configs() -> Result<Vec<MonitorConfig>, String> {
     // Use the returned count on the second call: a display can disappear
     // between the count query and enumeration. Never interpret spare slots as IDs.
     let mut count = 0;

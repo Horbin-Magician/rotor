@@ -73,6 +73,7 @@ pub struct CapturedMonitor {
 }
 
 pub struct CaptureBundle {
+    /// Captures are ordered by display ID across preparation and rendering.
     pub monitors: Vec<CapturedMonitor>,
     pub windows: Vec<rotor_platform::sys_util::WindowRect>,
 }

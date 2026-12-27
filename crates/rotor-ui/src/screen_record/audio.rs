@@ -302,9 +302,9 @@ impl ScreenRecordView {
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioMix, AudioSource, AudioSources, Config, ExportFormat, Locale, Rc,
-        SCREEN_RECORD_PANEL_HEIGHT, SCREEN_RECORD_PANEL_WIDTH, SCREEN_RECORD_REVIEW_WIDTH,
-        ScreenRecordAction, ScreenRecordView,
+        AudioMix, AudioSource, AudioSources, ExportFormat, Rc, SCREEN_RECORD_PANEL_HEIGHT,
+        SCREEN_RECORD_PANEL_WIDTH, SCREEN_RECORD_REVIEW_WIDTH, ScreenRecordAction,
+        ScreenRecordView, test_settings,
     };
     use gpui_kit::{MouseButton, px, size};
     use std::cell::RefCell;
@@ -318,11 +318,8 @@ mod tests {
         cx.update(gpui_kit::component::init);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let view = ScreenRecordView::new(
-                Locale::English,
-                Config::from([
-                    ("save_path".into(), "/tmp".into()),
-                    ("if_ask_save_path".into(), "false".into()),
-                ]),
+                test_settings("2"),
+                AudioSources::default(),
                 Rc::new(move |action, _, _| recorded.borrow_mut().push(action)),
                 cx,
             );

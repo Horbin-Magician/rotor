@@ -14,7 +14,7 @@ use windows::{
     },
 };
 
-pub(super) fn current_configs() -> Result<Vec<MonitorConfig>, String> {
+pub fn current_configs() -> Result<Vec<MonitorConfig>, String> {
     monitor_handles()?.into_iter().map(config).collect()
 }
 

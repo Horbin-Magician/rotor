@@ -57,17 +57,11 @@ impl PreparedScreenshot {
         if cancelled() {
             return Err("Capture selection cancelled".into());
         }
-        if rect.width == 0
-            || rect.height == 0
-            || rect
-                .x
-                .checked_add(rect.width)
-                .is_none_or(|x| x > self.width)
-            || rect
-                .y
-                .checked_add(rect.height)
-                .is_none_or(|y| y > self.height)
-        {
+        let size = rotor_canvas::ImageSize {
+            width: self.width,
+            height: self.height,
+        };
+        if rect.clipped(size) != Some(rect) {
             return Err("Capture source rectangle is invalid".into());
         }
         let bytes = self.render.as_bytes(0).expect("capture has one frame");
@@ -902,6 +896,60 @@ mod tests;
 #[cfg(test)]
 mod image_tile_tests {
     use super::{Arc, RgbaImage, prepare_image};
+
+    #[test]
+    fn prepared_canvas_matches_rgba_for_crop_scale_alpha_and_annotations() {
+        use rotor_canvas::{
+            Annotation, Color, Document, ImagePoint, ImageRect, ImageSize, Renderer, StrokeStyle,
+        };
+        let rgba = RgbaImage::from_fn(32, 24, |x, y| {
+            image::Rgba([x as u8 * 7, y as u8 * 9, 51, (x * y) as u8])
+        });
+        let view = prepare_image(Arc::new(rgba.clone())).unwrap();
+        let mut document = Document::new(
+            ImageSize {
+                width: 32,
+                height: 24,
+            },
+            ImageRect {
+                x: 3,
+                y: 4,
+                width: 22,
+                height: 17,
+            },
+        )
+        .unwrap();
+        let renderer = Renderer::without_fonts();
+        for annotated in [false, true] {
+            if annotated {
+                document
+                    .add(Annotation::Arrow {
+                        start: ImagePoint { x: 5., y: 5. },
+                        end: ImagePoint { x: 21., y: 19. },
+                        style: StrokeStyle {
+                            width: 2.,
+                            color: Color([200, 30, 40, 128]),
+                        },
+                    })
+                    .unwrap();
+            }
+            for output in [
+                ImageSize {
+                    width: 22,
+                    height: 17,
+                },
+                ImageSize {
+                    width: 11,
+                    height: 8,
+                },
+            ] {
+                assert_eq!(
+                    renderer.render(&view, document.scene(), output).unwrap(),
+                    renderer.render(&rgba, document.scene(), output).unwrap()
+                );
+            }
+        }
+    }
 
     #[test]
     fn tall_image_tiles_preserve_every_source_pixel() {

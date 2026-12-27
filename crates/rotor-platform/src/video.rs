@@ -85,10 +85,6 @@ pub struct Mp4Writer {
 }
 
 impl Mp4Writer {
-    pub fn create(output: &Path, config: Mp4Config) -> Result<Self, String> {
-        Self::create_with_audio(output, config, false)
-    }
-
     pub fn create_with_audio(
         output: &Path,
         config: Mp4Config,
@@ -125,10 +121,6 @@ impl Mp4Writer {
             inner: Some(inner),
             audio_frames: 0,
         })
-    }
-
-    pub fn encoded_dimensions(&self) -> (u32, u32) {
-        (self.encoded_width, self.encoded_height)
     }
 
     /// Encode one top-down BGRA frame (`source_width * source_height * 4` bytes).
@@ -247,7 +239,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("synthetic.mp4");
         let (w, h) = (65u32, 49u32);
-        let mut writer = Mp4Writer::create(
+        let mut writer = Mp4Writer::create_with_audio(
             &output,
             Mp4Config {
                 width: w,
@@ -255,9 +247,10 @@ mod tests {
                 fps: 15,
                 bitrate: None,
             },
+            false,
         )
         .unwrap();
-        assert_eq!(writer.encoded_dimensions(), (64, 48));
+        assert_eq!((writer.encoded_width, writer.encoded_height), (64, 48));
         for index in 0u64..10 {
             let mut frame = vec![0u8; (w * h * 4) as usize];
             for pixel in frame.chunks_exact_mut(4) {
@@ -276,7 +269,7 @@ mod tests {
         // Cancelling (dropping without finish) must not leave output or temp files.
         let cancelled = dir.path().join("cancelled.mp4");
         {
-            let _writer = Mp4Writer::create(
+            let _writer = Mp4Writer::create_with_audio(
                 &cancelled,
                 Mp4Config {
                     width: 64,
@@ -284,6 +277,7 @@ mod tests {
                     fps: 15,
                     bitrate: None,
                 },
+                false,
             )
             .unwrap();
         }

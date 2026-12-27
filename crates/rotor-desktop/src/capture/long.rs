@@ -61,7 +61,7 @@ fn panel_origin(screen: (f32, f32), selection: (f32, f32, f32, f32)) -> Option<(
 
 pub(super) fn begin(
     session: u64,
-    frame: Arc<PreparedCapture>,
+    frame: &PreparedCapture,
     rect: ImageRect,
     config: ShotterConfig,
     window: &mut Window,
@@ -79,7 +79,7 @@ pub(super) fn begin(
             )
             .into());
     }
-    let monitor = frame.monitor.clone();
+    let monitor = frame.monitor;
     let scale = monitor.scale_factor;
     let origin = panel_origin(
         (monitor.width as f32 / scale, monitor.height as f32 / scale),
@@ -167,13 +167,10 @@ pub(super) fn begin(
                     window.remove_window();
                     false
                 });
-                cx.global_mut::<ShellState>().windows.insert(
+                cx.global_mut::<ShellState>().register(
                     WindowRole::LongCapture(session),
-                    WindowSlot {
-                        window: Window::window_handle(window),
-                        view: WindowView::LongCapture(view.downgrade()),
-                        _appearance: Some(crate::shell::observe_theme(window)),
-                    },
+                    window,
+                    WindowView::LongCapture(view.downgrade()),
                 );
                 cx.new(|cx| Root::new(view, window, cx).bordered(false))
             },
@@ -231,6 +228,17 @@ pub(super) fn begin(
     }
 }
 
+fn long_view(session: u64, cx: &App) -> Option<(AnyWindowHandle, WeakEntity<LongCaptureView>)> {
+    let slot = cx
+        .global::<ShellState>()
+        .windows
+        .get(&WindowRole::LongCapture(session))?;
+    match &slot.view {
+        WindowView::LongCapture(view) => Some((slot.window, view.clone())),
+        _ => None,
+    }
+}
+
 /// The capture shortcut finishes an active long capture instead of discarding
 /// it, so the pointer can stay on the scrolled page.
 pub fn finish_requested(cx: &mut App) -> bool {
@@ -243,15 +251,7 @@ pub fn finish_requested(cx: &mut App) -> bool {
     else {
         return false;
     };
-    let target = cx
-        .global::<ShellState>()
-        .windows
-        .get(&WindowRole::LongCapture(session))
-        .and_then(|slot| match &slot.view {
-            WindowView::LongCapture(view) => Some((slot.window, view.clone())),
-            _ => None,
-        });
-    let Some((handle, view)) = target else {
+    let Some((handle, view)) = long_view(session, cx) else {
         return false;
     };
     handle
@@ -280,15 +280,7 @@ pub fn handle_event(id: OperationId, event: LongCaptureEvent, cx: &mut App) {
             tail,
             overview,
         } => {
-            let target = cx
-                .global::<ShellState>()
-                .windows
-                .get(&WindowRole::LongCapture(id.0))
-                .and_then(|slot| match &slot.view {
-                    WindowView::LongCapture(view) => Some((slot.window, view.clone())),
-                    _ => None,
-                });
-            if let Some((handle, view)) = target {
+            if let Some((handle, view)) = long_view(id.0, cx) {
                 // Runtime thumbnails are bounded; only channel conversion runs here.
                 if let (Ok(current), Ok(tail), Ok(overview)) = (
                     rotor_ui::prepare_preview(current),
@@ -311,18 +303,7 @@ pub fn handle_event(id: OperationId, event: LongCaptureEvent, cx: &mut App) {
             if status.is_issue() {
                 log::debug!("Long capture: {status:?}");
             }
-            let target = cx
-                .global::<ShellState>()
-                .windows
-                .get(&WindowRole::LongCapture(id.0))
-                .and_then(|slot| {
-                    if let WindowView::LongCapture(view) = &slot.view {
-                        Some((slot.window, view.clone()))
-                    } else {
-                        None
-                    }
-                });
-            if let Some((handle, view)) = target {
+            if let Some((handle, view)) = long_view(id.0, cx) {
                 let _ = handle.update(cx, |_, _, cx| {
                     let _ = view.update(cx, |view, cx| {
                         view.progress(frames, height, status, review, cx)

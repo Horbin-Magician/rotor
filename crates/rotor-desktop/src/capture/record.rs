@@ -65,13 +65,14 @@ fn panel_origin(work: (f32, f32, f32, f32), selection: (f32, f32, f32, f32)) -> 
 
 pub(super) fn begin(
     session: u64,
-    frame: Arc<PreparedCapture>,
+    monitor: rotor_runtime::MonitorConfig,
     rect: ImageRect,
     audio: AudioSources,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), String> {
-    let locale = cx.global::<ShellState>().config.locale();
+    let settings = cx.global::<ShellState>().config.clone();
+    let locale = settings.locale();
     if rect.width < 16
         || rect.height < 16
         || u64::from(rect.width) * u64::from(rect.height) > 16 * 1024 * 1024
@@ -83,7 +84,6 @@ pub(super) fn begin(
             )
             .into());
     }
-    let monitor = frame.monitor.clone();
     let scale = monitor.scale_factor;
     let display = capture_display(monitor.id, cx)?;
     let work = display.visible_bounds();
@@ -102,7 +102,6 @@ pub(super) fn begin(
             rect.height as f32 / scale,
         ),
     );
-    let settings = cx.global::<ShellState>().config.as_ref().clone();
     let bounds = Bounds::new(
         display.bounds().origin + point(px(origin.0), px(origin.1)),
         size(
@@ -130,14 +129,13 @@ pub(super) fn begin(
                 window.set_window_title(locale.pick("Rotor · 录屏", "Rotor · Screen record"));
                 let view = cx.new(|cx| {
                     let mut view = ScreenRecordView::new(
-                        locale,
                         settings,
+                        audio,
                         Rc::new(move |action, window, cx| {
                             handle_action(session, action, window, cx);
                         }),
                         cx,
                     );
-                    view.set_initial_audio(audio);
                     view.set_source(scale, rect);
                     view.focus(window, cx);
                     view
@@ -170,13 +168,10 @@ pub(super) fn begin(
                         true
                     }
                 });
-                cx.global_mut::<ShellState>().windows.insert(
+                cx.global_mut::<ShellState>().register(
                     WindowRole::ScreenRecord(session),
-                    WindowSlot {
-                        window: Window::window_handle(window),
-                        view: WindowView::ScreenRecord(view.downgrade()),
-                        _appearance: Some(crate::shell::observe_theme(window)),
-                    },
+                    window,
+                    WindowView::ScreenRecord(view.downgrade()),
                 );
                 cx.new(|cx| {
                     Root::new(view, window, cx)
@@ -218,7 +213,7 @@ pub(super) fn begin(
             .services
             .start_screen_record(
                 OperationId(session),
-                monitor.clone(),
+                monitor,
                 rect,
                 DEFAULT_RECORD_FPS,
                 audio,
@@ -393,7 +388,7 @@ pub fn stop_requested(cx: &mut App) -> bool {
         .is_ok()
 }
 
-pub fn sync_settings(config: &rotor_common::Config, cx: &mut App) {
+pub fn sync_settings(config: &Arc<rotor_common::Config>, cx: &mut App) {
     let Some(session) = cx
         .global::<ShellState>()
         .capture
@@ -574,7 +569,6 @@ pub fn handle_event(id: OperationId, event: ScreenRecordEvent, cx: &mut App) {
             unique_frames,
             status,
             levels,
-            ..
         } => {
             if let Some((handle, view)) = record_view(id.0, cx) {
                 let _ = handle.update(cx, |_, _, cx| {
@@ -589,7 +583,6 @@ pub fn handle_event(id: OperationId, event: ScreenRecordEvent, cx: &mut App) {
             unique_frames,
             limit,
             audio,
-            ..
         } => {
             // Recording is complete; remove the on-screen selection border.
             if let Some(record) = cx.global_mut::<ShellState>().capture.record.as_mut() {

@@ -1,4 +1,4 @@
-use crate::{ShellState, WindowRole, WindowSlot, WindowView};
+use crate::{ShellState, WindowRole, WindowView};
 use gpui_kit::{component::Root, *};
 use raw_window_handle::HasWindowHandle;
 use rotor_common::Settings;
@@ -61,17 +61,6 @@ pub fn show(window: &mut Window) -> Result<(), String> {
     Ok(())
 }
 
-fn activate_mask(window: &mut Window) -> Result<(), String> {
-    // GPUI 0.3.3 applies cached initial placement on the first activation of
-    // show:false windows, overwriting fit_mask's exact physical client bounds.
-    #[cfg(target_os = "windows")]
-    rotor_platform::overlay::activate_window_in_place(
-        HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?,
-    )?;
-    #[cfg(not(target_os = "windows"))]
-    window.activate_window();
-    Ok(())
-}
 fn close_masks(current: Option<&mut Window>, cx: &mut App) -> Result<(), String> {
     if let Some(mode) = cx
         .global_mut::<ShellState>()
@@ -168,7 +157,7 @@ fn create_mask_window(
     };
     let display = capture_display(monitor.id, cx)?;
     let locale = cx.global::<ShellState>().config.locale();
-    let frame = PreparedCapture::placeholder(monitor.clone());
+    let frame = PreparedCapture::placeholder(*monitor);
     let handle = cx
         .open_window(
             WindowOptions {
@@ -187,13 +176,10 @@ fn create_mask_window(
                 let view = cx.new(|cx| {
                     rotor_ui::MaskView::new(0, frame, Rc::new(mask_action), locale, window, cx)
                 });
-                cx.global_mut::<ShellState>().windows.insert(
+                cx.global_mut::<ShellState>().register(
                     role,
-                    WindowSlot {
-                        window: Window::window_handle(window),
-                        view: WindowView::Mask(view.downgrade()),
-                        _appearance: Some(crate::shell::observe_theme(window)),
-                    },
+                    window,
+                    WindowView::Mask(view.downgrade()),
                 );
                 cx.new(|cx| Root::new(view, window, cx))
             },
@@ -216,11 +202,11 @@ fn fit_mask(
     #[cfg(target_os = "windows")]
     handle
         .update(cx, |_, window, cx| {
-            rotor_platform::overlay::disable_window_rounding(
-                HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?,
-            )?;
+            let handle =
+                HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
+            rotor_platform::overlay::disable_window_rounding(handle)?;
             rotor_platform::overlay::fit_client_bounds(
-                HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?,
+                handle,
                 monitor.x,
                 monitor.y,
                 monitor.width,
@@ -317,20 +303,13 @@ pub fn completed(id: OperationId, result: Result<CaptureBundle, String>, cx: &mu
         let prepared = cx
             .background_executor()
             .spawn(async move {
-                let mut expected: Vec<_> = bundle
-                    .monitors
-                    .iter()
-                    .map(|capture| capture.monitor.clone())
-                    .collect();
                 let frames = rotor_ui::prepare_capture(bundle)?;
-                let mut current =
-                    rotor_runtime::current_monitor_configs().map_err(|error| error.to_string())?;
-                expected.sort_by_key(|monitor| monitor.id);
-                current.sort_by_key(|monitor| monitor.id);
-                if expected != current {
+                let mut current = rotor_runtime::current_monitor_configs()?;
+                current.sort_unstable_by_key(|monitor| monitor.id);
+                if frames.iter().map(|frame| &frame.monitor).ne(&current) {
                     return Err("Display topology changed while preparing masks".to_owned());
                 }
-                Ok(frames)
+                Ok((frames, current))
             })
             .await;
         cx.update(|cx| {
@@ -338,7 +317,8 @@ pub fn completed(id: OperationId, result: Result<CaptureBundle, String>, cx: &mu
                 return;
             }
             mark(id.0, "images_prepared", cx);
-            let result = prepared.and_then(|frames| open_masks(id.0, frames, cx));
+            let result =
+                prepared.and_then(|(frames, monitors)| open_masks(id.0, frames, monitors, cx));
             if let Err(error) = result {
                 let _ = cancel(None, cx);
                 report(error, cx);
@@ -347,13 +327,17 @@ pub fn completed(id: OperationId, result: Result<CaptureBundle, String>, cx: &mu
     });
     cx.global_mut::<ShellState>().capture.preparing = Some(task);
 }
-fn open_masks(session: u64, frames: Vec<Arc<PreparedCapture>>, cx: &mut App) -> Result<(), String> {
-    let monitors: Vec<_> = frames.iter().map(|frame| frame.monitor.clone()).collect();
+fn open_masks(
+    session: u64,
+    frames: Vec<Arc<PreparedCapture>>,
+    monitors: Vec<rotor_runtime::MonitorConfig>,
+    cx: &mut App,
+) -> Result<(), String> {
     if !cx
         .global_mut::<ShellState>()
         .capture
         .session
-        .complete(session, monitors.clone())?
+        .complete(session, &monitors)?
     {
         return Ok(());
     }
@@ -438,7 +422,7 @@ fn open_masks(session: u64, frames: Vec<Arc<PreparedCapture>>, cx: &mut App) -> 
                                 cx.global::<ShellState>().capture.started.map_or(0, |started| started.elapsed().as_micros()));
                         }
                         if Some(monitor) == focus_id {
-                            activate_mask(window)?;
+                            crate::shell::activate_overlay(window)?;
                         }
                         view.update(cx, |view, cx| {
                             if Some(monitor) == focus_id {
@@ -562,7 +546,7 @@ fn mask_action(action: MaskAction, window: &mut Window, cx: &mut App) {
             let Some(frame) = state.capture.frames.get(&monitor) else {
                 return;
             };
-            let bounds = frame.monitor.clone();
+            let bounds = frame.monitor;
             state.capture.cursor_confinement = None;
             match rotor_platform::cursor::CursorConfinement::new(
                 bounds.x,
@@ -590,7 +574,7 @@ fn mask_action(action: MaskAction, window: &mut Window, cx: &mut App) {
                     .is_some_and(|slot| {
                         slot.window.window_id() == Window::window_handle(window).window_id()
                     })
-                && let Err(error) = activate_mask(window)
+                && let Err(error) = crate::shell::activate_overlay(window)
             {
                 report(error, cx);
             }
@@ -614,26 +598,20 @@ fn mask_action(action: MaskAction, window: &mut Window, cx: &mut App) {
             mode,
             audio,
         } => {
-            if cx.global::<ShellState>().capture.selecting.is_some() {
+            let capture = &cx.global::<ShellState>().capture;
+            if capture.selecting.is_some() || !capture.session.is_ready(session, monitor) {
                 return;
             }
-            if !cx
-                .global::<ShellState>()
-                .capture
-                .session
-                .is_ready(session, monitor)
-            {
-                return;
-            }
-            let Some(frame) = cx
-                .global::<ShellState>()
-                .capture
-                .frames
-                .get(&monitor)
-                .cloned()
-            else {
+            let Some(frame) = capture.frames.get(&monitor) else {
                 return;
             };
+            if mode == CaptureMode::Record {
+                if let Err(error) = record::begin(session, frame.monitor, rect, audio, window, cx) {
+                    report_mask_error(session, monitor, error, cx);
+                }
+                return;
+            }
+            let frame = frame.clone();
             let offset = rotor_platform::monitor::pixel_origin_offset(&frame.monitor);
             let config = ShotterConfig {
                 annotations: Vec::new(),
@@ -646,20 +624,11 @@ fn mask_action(action: MaskAction, window: &mut Window, cx: &mut App) {
                 mask_label: format!("ssmask-{monitor}"),
                 minimized: false,
             };
-            match mode {
-                CaptureMode::Long => {
-                    if let Err(error) = long::begin(session, frame, rect, config, window, cx) {
-                        report_mask_error(session, monitor, error, cx);
-                    }
-                    return;
+            if mode == CaptureMode::Long {
+                if let Err(error) = long::begin(session, &frame, rect, config, window, cx) {
+                    report_mask_error(session, monitor, error, cx);
                 }
-                CaptureMode::Record => {
-                    if let Err(error) = record::begin(session, frame, rect, audio, window, cx) {
-                        report_mask_error(session, monitor, error, cx);
-                    }
-                    return;
-                }
-                CaptureMode::Normal => {}
+                return;
             }
             mark(session, "selection_submitted", cx);
             let cancellation = rotor_runtime::Cancellation::default();

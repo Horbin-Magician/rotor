@@ -1,17 +1,20 @@
 use core_graphics::display::CGDisplay;
+use objc2::rc::Retained;
 use objc2_app_kit::{
     NSFloatingWindowLevel, NSScreenSaverWindowLevel, NSView, NSViewLayerContentsPlacement,
-    NSWindowAnimationBehavior, NSWindowButton, NSWindowStyleMask,
+    NSWindow, NSWindowAnimationBehavior, NSWindowButton, NSWindowStyleMask,
 };
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 
 /// The borrowed handle refers to a live NSView on the owning UI thread.
-fn view(handle: WindowHandle<'_>) -> Result<&NSView, String> {
+fn native_window(handle: WindowHandle<'_>) -> Result<(&NSView, Retained<NSWindow>), String> {
     let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
         return Err("Expected an AppKit window".into());
     };
-    Ok(unsafe { &*raw.ns_view.as_ptr().cast::<NSView>() })
+    let view = unsafe { &*raw.ns_view.as_ptr().cast::<NSView>() };
+    let window = view.window().ok_or("View is not attached to a window")?;
+    Ok((view, window))
 }
 
 pub(super) fn screen_cursor_position(scale: f32) -> Option<(f64, f64)> {
@@ -25,27 +28,18 @@ pub(super) fn screen_cursor_position(scale: f32) -> Option<(f64, f64)> {
     Some((cursor.x * scale as f64, cursor.y * scale as f64))
 }
 
-pub(super) fn configure_text_entry_panel(handle: WindowHandle<'_>) -> Result<(), String> {
-    let window = view(handle)?
-        .window()
-        .ok_or("View is not attached to a window")?;
+pub fn configure_text_entry_panel(handle: WindowHandle<'_>) -> Result<(), String> {
+    let (_, window) = native_window(handle)?;
     // GPUI gives PopUp panels level 101, which can cover input-method windows.
     // Retain the panel's style and all-Spaces/fullscreen collection behavior.
     window.setLevel(NSFloatingWindowLevel);
     Ok(())
 }
 
-/// Taskbar entries are a Windows concept; the Dock tracks AppKit windows itself.
-pub(super) fn enable_pin_taskbar(_handle: WindowHandle<'_>) -> Result<(), String> {
-    Ok(())
-}
-
-pub(super) fn enable_pin_minimization(handle: WindowHandle<'_>) -> Result<(), String> {
+pub fn enable_pin_minimization(handle: WindowHandle<'_>) -> Result<(), String> {
     // Called on the owning UI thread before the pin is first shown. GPUI
     // ignores is_minimizable when titlebar is None; retain all other flags.
-    let window = view(handle)?
-        .window()
-        .ok_or("View is not attached to a window")?;
+    let (_, window) = native_window(handle)?;
     window.setStyleMask(window.styleMask() | NSWindowStyleMask::Miniaturizable);
     // AppKit can recreate the traffic lights when the style mask changes.
     // Hide them afterwards; the pin toolbar owns its window controls.
@@ -61,22 +55,16 @@ pub(super) fn enable_pin_minimization(handle: WindowHandle<'_>) -> Result<(), St
     Ok(())
 }
 
-pub(super) fn window_minimized(handle: WindowHandle<'_>) -> Option<bool> {
-    let window = view(handle).ok()?.window()?;
+pub fn window_minimized(handle: WindowHandle<'_>) -> Option<bool> {
+    let (_, window) = native_window(handle).ok()?;
     // Miniaturized windows are not visible. Only an unshown, non-miniaturized
     // window should retain its saved state during initialization.
     let minimized = window.isMiniaturized();
     (minimized || window.isVisible()).then_some(minimized)
 }
 
-/// DWM transitions do not exist on macOS; pins use AppKit's default behavior.
-pub(super) fn disable_window_animation(_handle: WindowHandle<'_>) -> Result<(), String> {
-    Ok(())
-}
-
-pub(super) fn disable_window_rounding(handle: WindowHandle<'_>) -> Result<(), String> {
-    let view = view(handle)?;
-    let window = view.window().ok_or("View is not attached to a window")?;
+pub fn disable_window_rounding(handle: WindowHandle<'_>) -> Result<(), String> {
+    let (view, window) = native_window(handle)?;
     // GPUI hides the titlebar but retains Titled | FullSizeContentView, which
     // lets AppKit clip the window corners. Use an actual borderless panel,
     // retaining minimization and nonactivating behavior. Preserve the client
@@ -89,19 +77,14 @@ pub(super) fn disable_window_rounding(handle: WindowHandle<'_>) -> Result<(), St
     Ok(())
 }
 
-/// Corner preferences are a DWM attribute; AppKit windows are not rounded by the OS.
-pub(super) fn use_small_window_corners(_handle: WindowHandle<'_>) -> Result<(), String> {
-    Ok(())
-}
-
-pub(super) fn settle_desktop() -> Result<(), String> {
+pub fn settle_desktop() -> Result<(), String> {
     Ok(())
 }
 
 /// Submit a hidden capture window's backing layer before ordering it onscreen.
 /// Call on the main thread outside UI framework borrows: the layer's display
 /// delegate re-enters the renderer. Keep the window alive until this returns.
-pub(super) fn paint_hidden_window(handle: RawWindowHandle) -> Result<(), String> {
+pub fn paint_hidden_window(handle: RawWindowHandle) -> Result<(), String> {
     let RawWindowHandle::AppKit(raw) = handle else {
         return Err("Expected an AppKit window".into());
     };
@@ -120,7 +103,7 @@ pub(super) fn paint_hidden_window(handle: RawWindowHandle) -> Result<(), String>
 }
 
 /// Pointer capture is a Win32 concept; AppKit tracks drags on the receiving view.
-pub(super) fn pointer_capture(_handle: WindowHandle<'_>, _capture: bool) -> Result<(), String> {
+pub fn pointer_capture(_handle: WindowHandle<'_>, _capture: bool) -> Result<(), String> {
     Ok(())
 }
 
@@ -132,8 +115,7 @@ pub(super) fn set_client_bounds(
     height: u32,
     scale: f32,
 ) -> Result<(), String> {
-    let view = view(handle)?;
-    let window = view.window().ok_or("View is not attached to a window")?;
+    let (view, window) = native_window(handle)?;
     let client = window.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
     let mut frame = window.frame();
     let primary_height = CGDisplay::main().bounds().size.height;
@@ -172,13 +154,12 @@ pub(super) fn set_client_bounds(
     Ok(())
 }
 
-pub(super) fn fit_capture_screen(handle: WindowHandle<'_>, display_id: u32) -> Result<(), String> {
-    let view = view(handle)?;
+pub fn fit_capture_screen(handle: WindowHandle<'_>, display_id: u32) -> Result<(), String> {
+    let (_, window) = native_window(handle)?;
     let bounds = CGDisplay::new(display_id).bounds();
     if bounds.size.width <= 0. || bounds.size.height <= 0. {
         return Err("Captured display is no longer available".into());
     }
-    let window = view.window().ok_or("View is not attached to a window")?;
     // A capture mask must replace the desktop in one step, without AppKit's
     // popup fade changing the apparent brightness of the frozen screenshot.
     window.setAnimationBehavior(NSWindowAnimationBehavior::None);
@@ -205,41 +186,32 @@ pub(super) fn fit_capture_screen(handle: WindowHandle<'_>, display_id: u32) -> R
     Ok(())
 }
 
-pub(super) fn hide_window(handle: WindowHandle<'_>) -> Result<(), String> {
-    // The borrowed AppKit handle owns a live NSView on this UI thread.
-    view(handle)?
-        .window()
-        .ok_or("View is not attached to a window")?
-        .orderOut(None);
+pub fn hide_window(handle: WindowHandle<'_>) -> Result<(), String> {
+    let (_, window) = native_window(handle)?;
+    window.orderOut(None);
     Ok(())
 }
 
-pub(super) fn window_visible(handle: WindowHandle<'_>) -> Result<bool, String> {
-    Ok(view(handle)?
-        .window()
-        .ok_or("View is not attached to a window")?
-        .isVisible())
+pub fn window_visible(handle: WindowHandle<'_>) -> Result<bool, String> {
+    let (_, window) = native_window(handle)?;
+    Ok(window.isVisible())
 }
 
-pub(super) fn show_window(handle: WindowHandle<'_>) -> Result<(), String> {
-    view(handle)?
-        .window()
-        .ok_or("View is not attached to a window")?
-        .orderFront(None);
+pub fn show_window(handle: WindowHandle<'_>) -> Result<(), String> {
+    let (_, window) = native_window(handle)?;
+    window.orderFront(None);
     Ok(())
 }
 
-pub(super) fn exclude_from_capture(handle: WindowHandle<'_>) -> Result<(), String> {
+pub fn exclude_from_capture(handle: WindowHandle<'_>) -> Result<(), String> {
     use objc2_app_kit::NSWindowSharingType;
-    view(handle)?
-        .window()
-        .ok_or("View is not attached to a window")?
-        .setSharingType(NSWindowSharingType::None);
+    let (_, window) = native_window(handle)?;
+    window.setSharingType(NSWindowSharingType::None);
     Ok(())
 }
 
 /// One borderless, mouse-transparent window per side, excluded from capture.
-pub(super) struct SelectionFrame(Vec<objc2::rc::Retained<objc2_app_kit::NSWindow>>);
+pub(super) struct SelectionFrame(Vec<Retained<NSWindow>>);
 
 impl SelectionFrame {
     pub(super) fn show(
@@ -312,8 +284,7 @@ pub(super) fn client_bounds(
     handle: WindowHandle<'_>,
     scale: f32,
 ) -> Result<(i32, i32, u32, u32), String> {
-    let view = view(handle)?;
-    let window = view.window().ok_or("View is not attached to a window")?;
+    let (view, window) = native_window(handle)?;
     let client = window.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
     let scale = scale as f64;
     Ok((

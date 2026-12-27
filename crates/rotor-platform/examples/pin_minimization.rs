@@ -55,40 +55,56 @@ fn main() {
             assert!(button.isHidden());
         }
     }
+    let roundtrip = || {
+        panel.miniaturize(None);
+        wait_for_minimized(handle, true);
+        panel.deminiaturize(None);
+        wait_for_minimized(handle, false);
+    };
     panel.orderFront(None);
     assert_eq!(window_minimized(handle), Some(false));
-    panel.miniaturize(None);
-    settle();
-    assert_eq!(window_minimized(handle), Some(true));
-    panel.deminiaturize(None);
-    settle();
-    assert_eq!(window_minimized(handle), Some(false));
+    roundtrip();
     panel.orderOut(None);
     assert_eq!(window_minimized(handle), None);
     // Restoring a saved minimized pin starts from an unshown native window.
-    panel.miniaturize(None);
-    settle();
-    assert_eq!(window_minimized(handle), Some(true));
-    panel.deminiaturize(None);
-    settle();
-    assert_eq!(window_minimized(handle), Some(false));
+    roundtrip();
     // Rotor can also run as a tray-only accessory before Settings is opened.
     rotor_platform::desktop::set_dock_visible(false).unwrap();
     panel.orderFront(None);
-    panel.miniaturize(None);
-    settle();
-    assert_eq!(window_minimized(handle), Some(true));
-    panel.deminiaturize(None);
-    settle();
-    assert_eq!(window_minimized(handle), Some(false));
+    roundtrip();
     panel.orderOut(None);
     println!("Synthetic square pin geometry, minimization and restoration passed");
 }
 
 #[cfg(target_os = "macos")]
-fn settle() {
+fn wait_for_minimized(handle: raw_window_handle::WindowHandle<'_>, expected: bool) {
     use objc2_foundation::{NSDate, NSRunLoop};
-    NSRunLoop::mainRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(1.));
+    use rotor_platform::overlay::window_minimized;
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let run_loop = NSRunLoop::mainRunLoop();
+    // A hidden panel can report miniaturized before its Dock transition ends.
+    // Do not immediately reverse the animation with a synthetic restore.
+    let settle = if expected {
+        Duration::from_millis(600)
+    } else {
+        Duration::ZERO
+    };
+    let mut since = None;
+    loop {
+        run_loop.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+        let state = window_minimized(handle);
+        if state != Some(expected) {
+            since = None;
+        } else if since.get_or_insert_with(Instant::now).elapsed() >= settle {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Timed out waiting for minimized={expected}, got {state:?}"
+        );
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -9,6 +9,13 @@ pub(super) struct CaptureRequest {
     pub submitted: Instant,
 }
 
+impl CaptureRequest {
+    fn mark(self, stage: &str) {
+        log::debug!(target: "rotor_capture_latency", "capture_latency id={} stage={} elapsed_us={}",
+            self.id.0, stage, self.submitted.elapsed().as_micros());
+    }
+}
+
 #[derive(Default)]
 struct Pending {
     request: Option<CaptureRequest>,
@@ -61,28 +68,40 @@ impl CaptureWorker {
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let queue = pending.clone();
         let submitted = current.clone();
-        std::thread::Builder::new().name("rotor-capture".into()).spawn(move || {
-            let mut capture = initialize();
-            loop {
-                let request = {
-                    let (mutex, wake) = &*queue;
-                    let mut pending = lock(mutex);
-                    while pending.request.is_none() && !pending.stopped {
-                        pending = wake.wait(pending).unwrap_or_else(|error| error.into_inner());
+        std::thread::Builder::new()
+            .name("rotor-capture".into())
+            .spawn(move || {
+                let mut capture = initialize();
+                loop {
+                    let request = {
+                        let (mutex, wake) = &*queue;
+                        let mut pending = lock(mutex);
+                        while pending.request.is_none() && !pending.stopped {
+                            pending = wake
+                                .wait(pending)
+                                .unwrap_or_else(|error| error.into_inner());
+                        }
+                        if pending.stopped {
+                            break;
+                        }
+                        pending.request.take().unwrap()
+                    };
+                    if !current.is_current(request.id) {
+                        continue;
                     }
-                    if pending.stopped { break; }
-                    pending.request.take().unwrap()
-                };
-                if !current.is_current(request.id) { continue; }
-                log::debug!(target: "rotor_capture_latency", "capture_latency id={} stage=worker_start elapsed_us={}",
-                    request.id.0, request.submitted.elapsed().as_micros());
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| capture(request)))
-                    .unwrap_or_else(|_| Err("Screenshot coordinator panicked".into()));
-                if current.is_current(request.id) && !lock(&queue.0).stopped {
-                    let _ = events.send_blocking(RuntimeEvent::CaptureFinished { id: request.id, result });
+                    request.mark("worker_start");
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| capture(request)))
+                            .unwrap_or_else(|_| Err("Screenshot coordinator panicked".into()));
+                    if current.is_current(request.id) && !lock(&queue.0).stopped {
+                        let _ = events.send_blocking(RuntimeEvent::CaptureFinished {
+                            id: request.id,
+                            result,
+                        });
+                    }
                 }
-            }
-        }).map_err(|error| error.to_string())?;
+            })
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             pending,
             current: submitted,
@@ -121,14 +140,10 @@ fn capture_monitors(
     events: &Sender<RuntimeEvent>,
     current: &Latest,
 ) -> Result<CaptureBundle, String> {
-    let mark = |stage| {
-        log::debug!(target: "rotor_capture_latency", "capture_latency id={} stage={} elapsed_us={}",
-        request.id.0, stage, request.submitted.elapsed().as_micros())
-    };
     if request.settle {
         rotor_platform::overlay::settle_desktop()?;
     }
-    mark("desktop_settled");
+    request.mark("desktop_settled");
     capture_with_preparation(request, events, monitor::current_configs, |before| {
         let (images, windows) = pool.capture_with(
             &before,
@@ -139,7 +154,7 @@ fn capture_monitors(
                         log::warn!("Capture window rectangles: {error}");
                         Vec::new()
                     });
-                mark("window_rectangles");
+                request.mark("window_rectangles");
                 windows
             },
         )?;
@@ -160,26 +175,27 @@ fn capture_with_preparation(
     mut current_configs: impl FnMut() -> Result<Vec<MonitorConfig>, String>,
     capture: impl FnOnce(Vec<MonitorConfig>) -> Result<CaptureBundle, String>,
 ) -> Result<CaptureBundle, String> {
-    let mark = |stage| {
-        log::debug!(target: "rotor_capture_latency", "capture_latency id={} stage={} elapsed_us={}",
-        request.id.0, stage, request.submitted.elapsed().as_micros())
-    };
     let before = monitor::sorted_configs(current_configs()?);
-    mark("topology_before");
+    request.mark("topology_before");
     events
         .send_blocking(RuntimeEvent::CapturePreparing {
             id: request.id,
             monitors: before.clone(),
         })
         .map_err(|_| "Screenshot event receiver is closed")?;
-    mark("capture_preparation_sent");
-    let bundle = capture(before.clone())?;
-    mark("pixels_captured");
+    request.mark("capture_preparation_sent");
+    let bundle = capture(before)?;
+    request.mark("pixels_captured");
     let after = monitor::sorted_configs(current_configs()?);
-    if before != after {
+    if bundle
+        .monitors
+        .iter()
+        .map(|capture| &capture.monitor)
+        .ne(&after)
+    {
         return Err("display topology changed during capture; retry screenshot".into());
     }
-    mark("capture_complete");
+    request.mark("capture_complete");
     Ok(bundle)
 }
 
@@ -283,6 +299,38 @@ mod tests {
         ));
         worker.stop();
         assert!(worker.submit(request(4)).is_err());
+    }
+
+    #[test]
+    fn enumeration_order_can_change_between_capture_and_validation() {
+        let (events, received) = async_channel::bounded(1);
+        let first = MonitorConfig {
+            id: 1,
+            x: 0,
+            ..monitor()
+        };
+        let second = monitor();
+        let mut snapshots = [vec![second, first], vec![first, second]].into_iter();
+        let bundle = capture_with_preparation(
+            CaptureRequest {
+                id: OperationId(8),
+                settle: false,
+                submitted: Instant::now(),
+            },
+            &events,
+            || Ok(snapshots.next().unwrap()),
+            |monitors| Ok(synthetic_bundle(monitors)),
+        )
+        .unwrap();
+        assert!(matches!(
+            received.try_recv().unwrap(),
+            RuntimeEvent::CapturePreparing { monitors, .. } if monitors == [first, second]
+        ));
+        assert!(bundle
+            .monitors
+            .iter()
+            .map(|capture| capture.monitor)
+            .eq([first, second]));
     }
 
     #[test]

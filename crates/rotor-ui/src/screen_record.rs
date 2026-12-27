@@ -1,8 +1,9 @@
 use gpui_kit::component::{ActiveTheme, ThemeColor};
 use gpui_kit::{assets::IconName, prelude::*, *};
 use rotor_common::{
-    Config, Locale,
+    Config, Locale, Settings,
     recording::{AudioPair, AudioSource, AudioSources},
+    settings::SaveDestination,
 };
 use rotor_runtime::{
     AudioMix, ExportFormat, ExportProgress, FULL_VOLUME, GifPreset, ScreenRecordLimit,
@@ -55,7 +56,7 @@ enum Phase {
 
 pub struct ScreenRecordView {
     locale: Locale,
-    settings: Config,
+    settings: Arc<Config>,
     callback: ScreenRecordCallback,
     focus: FocusHandle,
     phase: Phase,
@@ -84,12 +85,12 @@ pub struct ScreenRecordView {
 
 impl ScreenRecordView {
     pub fn new(
-        locale: Locale,
-        settings: Config,
+        settings: Arc<Config>,
+        audio: AudioSources,
         callback: ScreenRecordCallback,
         cx: &mut Context<Self>,
     ) -> Self {
-        let audio = AudioSources::from_config(&settings);
+        let locale = settings.locale();
         Self {
             audio,
             pending_audio: audio,
@@ -118,11 +119,6 @@ impl ScreenRecordView {
             last_export: None,
             error: None,
         }
-    }
-
-    pub fn set_initial_audio(&mut self, sources: AudioSources) {
-        self.audio = sources;
-        self.pending_audio = sources;
     }
 
     pub fn set_source(&mut self, scale_factor: f32, rect: rotor_canvas::ImageRect) {
@@ -178,7 +174,7 @@ impl ScreenRecordView {
         }
     }
 
-    pub fn set_settings(&mut self, settings: Config) {
+    pub fn set_settings(&mut self, settings: Arc<Config>) {
         self.settings = settings;
     }
 
@@ -315,27 +311,14 @@ impl ScreenRecordView {
         let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S_%3f");
         let ext = format.extension();
         let default_name = format!("Rotor_Record_{stamp}.{ext}");
-        let configured = self
-            .settings
-            .get("save_path")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
-        let remember_directory = self
-            .settings
-            .get("if_auto_change_save_path")
-            .is_none_or(|value| value != "false");
-
-        if self
-            .settings
-            .get("if_ask_save_path")
-            .is_some_and(|value| value == "false")
-            && let Some(directory) = configured.as_ref()
-        {
-            self.start_export(format, directory.join(default_name), false, window, cx);
-            return;
-        }
-
-        let directory = configured.or_else(std::env::home_dir).unwrap_or_default();
+        let directory = match self.settings.save_destination(&default_name) {
+            SaveDestination::File(path) => {
+                self.start_export(format, path, false, window, cx);
+                return;
+            }
+            SaveDestination::Prompt(directory) => directory,
+        };
+        let remember_directory = self.settings.remember_save_directory();
         let receiver = cx.prompt_for_new_path(&directory, Some(&default_name));
         self.dialog_open = true;
         self.error = None;
@@ -673,12 +656,21 @@ fn symbol(icon: IconName, size: f32, color: Hsla) -> impl IntoElement {
 }
 
 #[cfg(test)]
+fn test_settings(language: &str) -> Arc<Config> {
+    Arc::new(Config::from([
+        ("language".into(), language.into()),
+        ("save_path".into(), "/tmp".into()),
+        ("if_ask_save_path".into(), "false".into()),
+    ]))
+}
+
+#[cfg(test)]
 mod tests {
     use super::{
-        Config, ExportFormat, ExportProgress, GifPreset, Locale, PathBuf, Rc,
+        AudioSources, ExportFormat, ExportProgress, GifPreset, PathBuf, Rc,
         SCREEN_RECORD_PANEL_HEIGHT, SCREEN_RECORD_PANEL_WIDTH, SCREEN_RECORD_REVIEW_HEIGHT,
         SCREEN_RECORD_REVIEW_WIDTH, ScreenRecordAction, ScreenRecordView, ensure_extension,
-        format_duration,
+        format_duration, test_settings,
     };
     use super::{Phase, ScreenRecordStatus};
     use gpui_kit::{
@@ -713,9 +705,6 @@ mod tests {
     ) {
         let actions = Rc::new(RefCell::new(Vec::new()));
         let recorded = actions.clone();
-        let mut settings = Config::new();
-        settings.insert("save_path".into(), "/tmp".into());
-        settings.insert("if_ask_save_path".into(), "false".into());
 
         cx.update(|cx| {
             gpui_kit::component::init(cx);
@@ -724,8 +713,8 @@ mod tests {
         });
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = ScreenRecordView::new(
-                Locale::English,
-                settings,
+                test_settings("2"),
+                AudioSources::default(),
                 Rc::new(move |action, _, _| recorded.borrow_mut().push(action)),
                 cx,
             );
@@ -930,14 +919,11 @@ mod tests {
     fn closing_and_cancelling_keep_unsaved_recordings(cx: &mut gpui::TestAppContext) {
         let actions = Rc::new(RefCell::new(Vec::new()));
         let recorded = actions.clone();
-        let mut settings = Config::new();
-        settings.insert("save_path".into(), "/tmp".into());
-        settings.insert("if_ask_save_path".into(), "false".into());
         cx.update(gpui_kit::component::init);
         let (view, cx) = cx.add_window_view(|window, cx| {
             let view = ScreenRecordView::new(
-                Locale::Chinese,
-                settings,
+                test_settings("1"),
+                AudioSources::default(),
                 Rc::new(move |action, _, _| recorded.borrow_mut().push(action)),
                 cx,
             );

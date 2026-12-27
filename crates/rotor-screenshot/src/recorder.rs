@@ -147,13 +147,10 @@ impl RecordingSpool {
         if width < 2 || height < 2 {
             return Err("Recording region must be at least 2x2 pixels".into());
         }
-        let expected = (width as usize)
+        (width as usize)
             .checked_mul(height as usize)
             .and_then(|pixels| pixels.checked_mul(4))
             .ok_or("Recording dimensions overflow")?;
-        if expected == 0 {
-            return Err("Recording region is empty".into());
-        }
         let file = NamedTempFile::new()
             .map_err(|e| format!("Could not create temporary recording spool: {e}"))?;
         Ok(Self {
@@ -182,14 +179,6 @@ impl RecordingSpool {
 
     pub fn unique_frames(&self) -> usize {
         self.entries.len()
-    }
-
-    pub fn spool_bytes(&self) -> u64 {
-        self.spool_bytes + self.audio.system.bytes + self.audio.microphone.bytes
-    }
-
-    pub fn duration_ms(&self) -> u64 {
-        self.duration_ms
     }
 
     /// Append one top-down BGRA frame at `pts_ms` relative to recording start.
@@ -329,22 +318,6 @@ pub struct RecordedClip {
 }
 
 impl RecordedClip {
-    pub fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub fn height(&self) -> u32 {
-        self.height
-    }
-
-    pub fn fps(&self) -> u32 {
-        self.fps
-    }
-
-    pub fn scale_factor(&self) -> f32 {
-        self.scale_factor
-    }
-
     pub fn duration_ms(&self) -> u64 {
         self.duration_ms
     }
@@ -405,15 +378,6 @@ impl RecordedClip {
 }
 
 /// Export a recorded clip to an H.264 `.mp4` file using the OS native encoder.
-pub fn export_mp4(
-    clip: &RecordedClip,
-    output: &Path,
-    cancelled: impl Fn() -> bool,
-    mut on_progress: impl FnMut(ExportProgress),
-) -> Result<(), String> {
-    export_mp4_with_mix(clip, output, FULL_VOLUME, cancelled, &mut on_progress)
-}
-
 pub fn export_mp4_with_mix(
     clip: &RecordedClip,
     output: &Path,
@@ -426,9 +390,9 @@ pub fn export_mp4_with_mix(
     let mut writer = Mp4Writer::create_with_audio(
         output,
         Mp4Config {
-            width: clip.width(),
-            height: clip.height(),
-            fps: clip.fps(),
+            width: clip.width,
+            height: clip.height,
+            fps: clip.fps,
             bitrate: None,
         },
         mixer.is_some(),
@@ -465,7 +429,7 @@ pub fn export_gif(
     cancelled: impl Fn() -> bool,
     mut on_progress: impl FnMut(ExportProgress),
 ) -> Result<(), String> {
-    let (out_w, out_h) = preset.target_dimensions(clip.width(), clip.height(), clip.scale_factor());
+    let (out_w, out_h) = preset.target_dimensions(clip.width, clip.height, clip.scale_factor);
     let temp = temp_gif_path(output)?;
     let result = (|| -> Result<(), String> {
         let file =
@@ -539,7 +503,7 @@ pub fn export_gif(
         };
 
         clip.replay(&cancelled, |index, _, _pts_ms, duration_ms, bgra| {
-            let rgb = bgra_to_scaled_rgb(bgra, clip.width(), clip.height(), out_w, out_h);
+            let rgb = bgra_to_scaled_rgb(bgra, clip.width, clip.height, out_w, out_h);
             match &mut pending {
                 None => {
                     pending = Some((rgb, duration_ms));
@@ -818,9 +782,9 @@ mod tests {
         let f0 = solid_bgra(16, 12, [10, 20, 30, 255]);
         assert!(spool.push_bgra(0, f0.clone()).unwrap().is_ok());
         // Duplicate frame adds zero spool bytes.
-        let bytes_after_first = spool.spool_bytes();
+        let bytes_after_first = spool.spool_bytes;
         assert!(spool.push_bgra(50, f0.clone()).unwrap().is_ok());
-        assert_eq!(spool.spool_bytes(), bytes_after_first);
+        assert_eq!(spool.spool_bytes, bytes_after_first);
         assert_eq!(spool.captured_frames(), 2);
         assert_eq!(spool.unique_frames(), 1);
 
@@ -828,7 +792,7 @@ mod tests {
         let mut f2 = f0.clone();
         paint_rect(&mut f2, 16, (4, 3, 4, 3), [200, 150, 50, 255]);
         assert!(spool.push_bgra(150, f2.clone()).unwrap().is_ok());
-        assert_eq!(spool.spool_bytes(), bytes_after_first + 48);
+        assert_eq!(spool.spool_bytes, bytes_after_first + 48);
         assert_eq!(spool.unique_frames(), 2);
 
         let clip = spool.finish(250).unwrap();
@@ -940,7 +904,14 @@ mod tests {
         // Export the exact same clip to MP4 as well.
         let mp4_path = dir.path().join("clip.mp4");
         let mut mp4_progress = Vec::new();
-        export_mp4(&clip, &mp4_path, || false, |p| mp4_progress.push(p)).unwrap();
+        export_mp4_with_mix(
+            &clip,
+            &mp4_path,
+            FULL_VOLUME,
+            || false,
+            |p| mp4_progress.push(p),
+        )
+        .unwrap();
         assert_eq!(mp4_progress.last().unwrap().completed, 3);
         let mp4_bytes = std::fs::read(&mp4_path).unwrap();
         assert!(mp4_bytes.len() > 256);

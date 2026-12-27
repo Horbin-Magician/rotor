@@ -1,3 +1,6 @@
+use crate::monitor::MonitorConfig;
+use std::collections::HashSet;
+
 /// Native capture generations are supplied by the runtime's unique operation
 /// IDs. Images remain owned by the shell/cache, not by a window entity here.
 #[derive(Default)]
@@ -12,7 +15,7 @@ enum NativePhase {
     Capturing(u64),
     Ready {
         id: u64,
-        monitors: Vec<crate::monitor::MonitorConfig>,
+        monitor_ids: HashSet<u32>,
     },
 }
 
@@ -33,33 +36,29 @@ impl NativeSession {
         matches!(self.phase, NativePhase::Capturing(current) if current == id)
     }
 
-    pub fn complete(
-        &mut self,
-        id: u64,
-        mut monitors: Vec<crate::monitor::MonitorConfig>,
-    ) -> Result<bool, String> {
+    pub fn complete(&mut self, id: u64, monitors: &[MonitorConfig]) -> Result<bool, String> {
         if !self.is_capturing(id) {
             return Ok(false);
         }
-        monitors.sort_by_key(|monitor| monitor.id);
+        let monitor_ids: HashSet<_> = monitors.iter().map(|monitor| monitor.id).collect();
         if monitors.is_empty()
+            || monitor_ids.len() != monitors.len()
             || monitors.iter().any(|monitor| {
                 monitor.width == 0
                     || monitor.height == 0
                     || !monitor.scale_factor.is_finite()
                     || monitor.scale_factor <= 0.
             })
-            || monitors.windows(2).any(|pair| pair[0].id == pair[1].id)
         {
             self.cancel();
             return Err("Invalid capture monitor topology".into());
         }
-        self.phase = NativePhase::Ready { id, monitors };
+        self.phase = NativePhase::Ready { id, monitor_ids };
         Ok(true)
     }
 
     pub fn is_ready(&self, id: u64, monitor_id: u32) -> bool {
-        matches!(&self.phase, NativePhase::Ready { id: current, monitors } if *current == id && monitors.iter().any(|monitor| monitor.id == monitor_id))
+        matches!(&self.phase, NativePhase::Ready { id: current, monitor_ids } if *current == id && monitor_ids.contains(&monitor_id))
     }
 
     pub fn consume(&mut self, id: u64, monitor_id: u32) -> bool {
@@ -69,18 +68,14 @@ impl NativeSession {
         self.cancel();
         true
     }
-
-    #[cfg(test)]
-    fn recoverable(&self, id: u64, mut current: Vec<crate::monitor::MonitorConfig>) -> bool {
-        current.sort_by_key(|monitor| monitor.id);
-        matches!(&self.phase, NativePhase::Ready { id: ready, monitors } if *ready == id && monitors == &current)
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    fn monitor(id: u32) -> crate::monitor::MonitorConfig {
-        crate::monitor::MonitorConfig {
+    use super::MonitorConfig;
+
+    fn monitor(id: u32) -> MonitorConfig {
+        MonitorConfig {
             id,
             x: -1920,
             y: 0,
@@ -95,33 +90,48 @@ mod tests {
         let mut session = super::NativeSession::default();
         session.begin(1);
         session.begin(2);
-        assert!(!session.complete(1, vec![monitor(1)]).unwrap());
+        assert!(!session.complete(1, &[monitor(1)]).unwrap());
         assert!(session.is_capturing(2));
         session.cancel();
-        assert!(!session.complete(2, vec![monitor(1)]).unwrap());
+        assert!(!session.complete(2, &[monitor(1)]).unwrap());
     }
 
     #[test]
     fn native_selection_is_consumed_once_and_requires_a_captured_monitor() {
         let mut session = super::NativeSession::default();
         session.begin(3);
-        assert!(session.complete(3, vec![monitor(1), monitor(2)]).unwrap());
+        assert!(session.complete(3, &[monitor(1), monitor(2)]).unwrap());
         assert!(!session.consume(3, 99));
         assert!(session.consume(3, 2));
         assert!(!session.consume(3, 1));
     }
 
     #[test]
-    fn native_recovery_rejects_dpi_changes_and_duplicate_monitors() {
+    fn invalid_or_duplicate_monitors_cancel_the_capture() {
         let mut session = super::NativeSession::default();
-        session.begin(4);
-        session.complete(4, vec![monitor(1)]).unwrap();
-        assert!(session.recoverable(4, vec![monitor(1)]));
-        let mut changed = monitor(1);
-        changed.scale_factor = 2.;
-        assert!(!session.recoverable(4, vec![changed]));
-        session.begin(5);
-        assert!(session.complete(5, vec![monitor(1), monitor(1)]).is_err());
-        assert!(!session.is_ready(5, 1));
+        for invalid in [
+            vec![],
+            vec![monitor(1), monitor(1)],
+            vec![MonitorConfig {
+                width: 0,
+                ..monitor(1)
+            }],
+            vec![MonitorConfig {
+                height: 0,
+                ..monitor(1)
+            }],
+            vec![MonitorConfig {
+                scale_factor: f32::NAN,
+                ..monitor(1)
+            }],
+            vec![MonitorConfig {
+                scale_factor: 0.,
+                ..monitor(1)
+            }],
+        ] {
+            session.begin(4);
+            assert!(session.complete(4, &invalid).is_err());
+            assert_eq!(session.generation(), None);
+        }
     }
 }

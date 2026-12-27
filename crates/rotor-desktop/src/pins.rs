@@ -1,6 +1,6 @@
 mod snap;
 
-use crate::{ShellState, WindowRole, WindowSlot, WindowView};
+use crate::{ShellState, WindowRole, WindowView};
 use gpui_kit::{component::Root, *};
 use raw_window_handle::HasWindowHandle;
 use rotor_runtime::{OperationId, PinEvent, RuntimeEvent, ShotterConfig};
@@ -49,17 +49,6 @@ pub fn stop(cx: &mut App) {
 pub fn restore_warning(error: String, cx: &mut App) {
     log::warn!("Pin restore: {error}");
     crate::publish_warning(error, cx);
-}
-fn activate_pin(window: &mut Window) -> Result<(), String> {
-    // Hidden GPUI windows retain an initial placement. Applying it on first
-    // activation would overwrite the calibrated client bounds (or later moves).
-    #[cfg(target_os = "windows")]
-    rotor_platform::overlay::activate_window_in_place(
-        HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?,
-    )?;
-    #[cfg(not(target_os = "windows"))]
-    window.activate_window();
-    Ok(())
 }
 fn views(cx: &App) -> Vec<(AnyWindowHandle, WeakEntity<rotor_ui::PinView>)> {
     cx.global::<ShellState>()
@@ -134,9 +123,7 @@ pub fn handle_event(event: &RuntimeEvent, cx: &mut App) {
                     }
                     let monitors = cx
                         .background_executor()
-                        .spawn(async {
-                            rotor_runtime::current_monitor_configs().map_err(|e| e.to_string())
-                        })
+                        .spawn(async { rotor_runtime::current_monitor_configs() })
                         .await;
                     cx.update(|cx| match monitors {
                         Ok(monitors)
@@ -224,7 +211,7 @@ pub fn drain_deferred(cx: &mut App) {
                     if let Err(error) = crate::capture::show(window) {
                         log::warn!("Could not show restored pin: {error}");
                     }
-                    if activate && let Err(error) = activate_pin(window) {
+                    if activate && let Err(error) = crate::shell::activate_overlay(window) {
                         log::warn!("Could not activate pin: {error}");
                     }
                 });
@@ -418,6 +405,7 @@ fn open(pin: DeferredPin, cx: &mut App) -> Result<AnyWindowHandle, String> {
                 if let Err(error) = HasWindowHandle::window_handle(window)
                     .map_err(|error| error.to_string())
                     .and_then(|handle| {
+                        #[cfg(target_os = "macos")]
                         rotor_platform::overlay::enable_pin_minimization(handle)?;
                         rotor_platform::overlay::disable_window_rounding(handle)
                     })
@@ -434,7 +422,7 @@ fn open(pin: DeferredPin, cx: &mut App) -> Result<AnyWindowHandle, String> {
                             pending,
                             error,
                             position: reader,
-                            activate: Rc::new(activate_pin),
+                            activate: Rc::new(crate::shell::activate_overlay),
                             minimized: Rc::new(|window| {
                                 rotor_platform::overlay::window_minimized(
                                     HasWindowHandle::window_handle(window).ok()?,
@@ -461,13 +449,10 @@ fn open(pin: DeferredPin, cx: &mut App) -> Result<AnyWindowHandle, String> {
                     let _ = closing.update(cx, |view, cx| view.close(window, cx));
                     false
                 });
-                cx.global_mut::<ShellState>().windows.insert(
+                cx.global_mut::<ShellState>().register(
                     WindowRole::Pin(token),
-                    WindowSlot {
-                        window: Window::window_handle(window),
-                        view: WindowView::Pin(view.downgrade()),
-                        _appearance: None,
-                    },
+                    window,
+                    WindowView::Pin(view.downgrade()),
                 );
                 cx.new(|cx| Root::new(view, window, cx))
             },
@@ -476,14 +461,12 @@ fn open(pin: DeferredPin, cx: &mut App) -> Result<AnyWindowHandle, String> {
     #[cfg(target_os = "windows")]
     let fitted = handle
         .update(cx, |_, window, _| {
-            rotor_platform::overlay::disable_window_animation(
-                HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?,
-            )?;
-            rotor_platform::overlay::enable_pin_taskbar(
-                HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?,
-            )?;
+            let handle =
+                HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?;
+            rotor_platform::overlay::disable_window_animation(handle)?;
+            rotor_platform::overlay::enable_pin_taskbar(handle)?;
             rotor_platform::overlay::fit_client_bounds(
-                HasWindowHandle::window_handle(window).map_err(|error| error.to_string())?,
+                handle,
                 (position.x.as_f32() * scale).round() as i32,
                 (position.y.as_f32() * scale).round() as i32,
                 (dimensions.width.as_f32() * scale).round().max(1.) as u32,

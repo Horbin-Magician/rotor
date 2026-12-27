@@ -46,18 +46,14 @@ pub enum ScreenRecordEvent {
     },
     Progress {
         elapsed_ms: u64,
-        frames: usize,
         unique_frames: usize,
-        spool_bytes: u64,
         status: ScreenRecordStatus,
         levels: AudioPair<u8>,
     },
     Stopped {
         audio: AudioSources,
         duration_ms: u64,
-        frames: usize,
         unique_frames: usize,
-        spool_bytes: u64,
         limit: Option<ScreenRecordLimit>,
     },
     ExportProgress {
@@ -221,9 +217,7 @@ pub(super) fn start(
                     event: ScreenRecordEvent::Stopped {
                         audio: clip.audio_sources(),
                         duration_ms: clip.duration_ms(),
-                        frames: clip.captured_frames(),
                         unique_frames: clip.unique_frames(),
-                        spool_bytes: clip.spool_bytes(),
                         limit,
                     },
                 });
@@ -318,9 +312,7 @@ fn record_loop(
                 paused = false;
                 publish(ScreenRecordEvent::Progress {
                     elapsed_ms,
-                    frames: spool.captured_frames(),
                     unique_frames: spool.unique_frames(),
-                    spool_bytes: spool.spool_bytes(),
                     status: ScreenRecordStatus::Recording,
                     levels: AudioPair::default(),
                 });
@@ -336,9 +328,7 @@ fn record_loop(
             if last_progress.is_none()
                 && publish(ScreenRecordEvent::Progress {
                     elapsed_ms,
-                    frames: spool.captured_frames(),
                     unique_frames: spool.unique_frames(),
-                    spool_bytes: spool.spool_bytes(),
                     status: ScreenRecordStatus::Paused,
                     levels: AudioPair::default(),
                 })
@@ -399,9 +389,7 @@ fn record_loop(
         if last_progress.is_none_or(|sent| sent.elapsed() >= Duration::from_millis(100))
             && publish(ScreenRecordEvent::Progress {
                 elapsed_ms,
-                frames: spool.captured_frames(),
                 unique_frames: spool.unique_frames(),
-                spool_bytes: spool.spool_bytes(),
                 status: ScreenRecordStatus::Recording,
                 levels: audio.take_levels(),
             })
