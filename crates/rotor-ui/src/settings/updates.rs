@@ -27,10 +27,6 @@ impl SettingsView {
         self.message = format!("{code} · {}", self.t("操作失败", "Action failed"));
     }
 
-    fn update_download_cancelled(&self) -> bool {
-        self.update.phase == UpdatePhase::Failed && self.update.download_cancelled()
-    }
-
     fn update_label(&self) -> String {
         if let Some(code) = self.update.error_code() {
             let label = match code {
@@ -52,9 +48,6 @@ impl SettingsView {
             UpdatePhase::Ready => self.t("更新已就绪", "Ready to install"),
             UpdatePhase::Installing => self.t("正在启动安装程序…", "Starting installer…"),
             UpdatePhase::HandedOff => self.t("安装程序已启动", "Installer started"),
-            UpdatePhase::Failed if self.update_download_cancelled() => {
-                self.t("下载已取消", "Download cancelled")
-            }
             UpdatePhase::Failed if self.update.release.is_some() => {
                 self.t("下载失败，点击重试", "Download failed · Retry")
             }
@@ -122,7 +115,7 @@ impl SettingsView {
             })
             .on_click(cx.listener(|this, _, window, cx| {
                 if this.update.phase == UpdatePhase::Checking {
-                    this.services.cancel_update();
+                    this.services.cancel_update_check();
                 } else if this.update.release.is_some() {
                     this.show_update_dialog(window, cx);
                 } else {
@@ -163,7 +156,7 @@ impl SettingsView {
             settings: settings.downgrade(),
             _subscription: cx.observe(&settings, |_, _, cx| cx.notify()),
         });
-        let title = self.t("软件更新", "Software update");
+        let title = self.t("Rotor 软件更新", "Rotor Software Update");
         let settings = settings.downgrade();
         window.open_dialog(cx, move |dialog, window, _| {
             let settings = settings.clone();
@@ -213,24 +206,23 @@ impl SettingsView {
                     .flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap_3()
+                    .justify_center()
+                    .gap_2()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(env!("CARGO_PKG_VERSION"))
+                    .child(Icon::new(IconName::ArrowRight).size(px(18.)))
                     .child(
                         div()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .min_w_0()
                             .truncate()
-                            .child(format!("Rotor {}", release.version)),
-                    )
-                    .child(
-                        appearance::caption(
-                            format!(
-                                "{} {}",
-                                self.t("当前版本", "Current version"),
-                                env!("CARGO_PKG_VERSION")
-                            ),
-                            cx,
-                        )
-                        .flex_shrink_0(),
+                            .px_2()
+                            .py(px(2.))
+                            .rounded_md()
+                            .text_color(cx.theme().primary)
+                            .bg(cx.theme().primary.opacity(0.12))
+                            .child(release.version.clone()),
                     ),
             )
             // Only the notes can shrink. Keep the controls outside the scroll viewport.
@@ -257,27 +249,50 @@ impl SettingsView {
             .child(self.update_dialog_actions(cx))
     }
 
-    fn update_dialog_actions(&self, cx: &mut Context<Self>) -> Div {
-        let stack_actions = self.update.phase == UpdatePhase::Ready && self.update.path.is_some();
-        let mut status = div()
+    fn download_progress(&self, cx: &App) -> Div {
+        let percent = self.download_percent();
+        let downloading = self
+            .update
+            .total
+            .filter(|&total| self.update.downloaded < total);
+        let label = if let Some(total) = downloading {
+            format!(
+                "{} {:.1} / {:.1} MiB",
+                self.t("正在下载", "Downloading"),
+                self.update.downloaded as f64 / 1048576.,
+                total as f64 / 1048576.
+            )
+        } else {
+            self.download_label()
+        };
+        div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(6.))
+            .flex_1()
             .min_w_0()
-            .when(!stack_actions, |status| status.flex_1());
-        if self.update.phase != UpdatePhase::Available {
-            status = status.child(
-                appearance::caption(self.update_label(), cx)
-                    .debug_selector(|| "update-status".into())
-                    .truncate()
-                    .when(self.update.error_code().is_some(), |status| {
-                        status.text_color(cx.theme().danger)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        appearance::caption(label, cx)
+                            .debug_selector(|| "update-status".into())
+                            .truncate(),
+                    )
+                    .when_some(percent.filter(|_| downloading.is_some()), |row, value| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{:.0}%", value.round().min(99.))),
+                        )
                     }),
-            );
-        }
-        if self.update.phase == UpdatePhase::Downloading {
-            let percent = self.download_percent();
-            status = status.child(
+            )
+            .child(
                 div().debug_selector(|| "update-progress".into()).child(
                     Progress::new("update-download-progress")
                         .small()
@@ -286,8 +301,44 @@ impl SettingsView {
                         .loading(percent.is_none())
                         .value(percent.unwrap_or_default() as f32),
                 ),
-            );
+            )
+    }
+
+    fn update_dialog_actions(&self, cx: &mut Context<Self>) -> Div {
+        let footer = div()
+            .debug_selector(|| "update-actions".into())
+            .flex()
+            .flex_shrink_0();
+        if self.update.phase == UpdatePhase::Downloading {
+            return footer.child(self.download_progress(cx));
         }
+        let ready = self.update.phase == UpdatePhase::Ready;
+        let stack_actions = ready && self.update.error.is_some();
+        let status = match self.update.phase {
+            UpdatePhase::Available => div().flex_1(),
+            _ => div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .min_w_0()
+                .when(!stack_actions, |row| row.flex_1())
+                .when(ready && !stack_actions, |row| {
+                    row.child(
+                        Icon::new(IconName::CircleCheck)
+                            .size(px(16.))
+                            .text_color(cx.theme().success),
+                    )
+                })
+                .child(
+                    appearance::caption(self.update_label(), cx)
+                        .debug_selector(|| "update-status".into())
+                        .truncate()
+                        .when(self.update.error_code().is_some(), |status| {
+                            status.text_color(cx.theme().danger)
+                        }),
+                ),
+        };
+        let button = |id: &'static str| appearance::button(id).h(px(34.)).rounded(px(8.));
         let mut actions = div()
             .flex()
             .flex_shrink_0()
@@ -295,10 +346,23 @@ impl SettingsView {
             .items_center()
             .justify_end()
             .gap_2();
+        if self.update.phase == UpdatePhase::Available {
+            actions = actions.child(
+                button("defer-update")
+                    .ghost()
+                    .label(self.t("稍后", "Later"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.update_dialog_open = false;
+                        window.close_dialog(cx);
+                        cx.notify();
+                    })),
+            );
+        }
         if self.update.path.is_some() {
             actions = actions.child(
-                appearance::button("show-update-folder")
+                button("show-update-folder")
                     .ghost()
+                    .icon(IconName::FolderOpen)
                     .label(self.t("打开目录", "Show folder"))
                     .disabled(self.controls_locked())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -314,17 +378,12 @@ impl SettingsView {
                     })),
             );
         }
-        if self.update.phase == UpdatePhase::Downloading {
+        if ready {
             actions = actions.child(
-                appearance::button("cancel-update")
-                    .label(self.t("取消下载", "Cancel download"))
-                    .on_click(cx.listener(|this, _, _, _| this.services.cancel_update())),
-            );
-        } else if self.update.phase == UpdatePhase::Ready {
-            actions = actions.child(
-                appearance::button("install-update")
+                button("install-update")
                     .primary()
-                    .label(self.t("退出并安装更新", "Quit and install"))
+                    .icon(IconName::ArrowRight)
+                    .label(self.t("退出并安装", "Quit and install"))
                     .disabled(
                         self.controls_locked()
                             || self.autosave.has_pending()
@@ -342,8 +401,13 @@ impl SettingsView {
             );
         } else if !self.update.busy() {
             actions = actions.child(
-                appearance::button("download-update")
+                button("download-update")
                     .primary()
+                    .icon(if self.update.phase == UpdatePhase::Failed {
+                        Icon::new(IconName::RotateCw)
+                    } else {
+                        Icon::new(gpui_kit::assets::IconName::Download)
+                    })
                     .label(if self.update.phase == UpdatePhase::Failed {
                         self.t("重新下载", "Retry download")
                     } else {
@@ -359,10 +423,7 @@ impl SettingsView {
                     })),
             );
         }
-        div()
-            .debug_selector(|| "update-actions".into())
-            .flex()
-            .flex_shrink_0()
+        footer
             .when(stack_actions, |footer| footer.flex_col().gap_2())
             .when(!stack_actions, |footer| footer.items_center().gap_3())
             .child(status)
@@ -466,7 +527,8 @@ mod tests {
                     let progress = cx.debug_bounds("update-progress");
                     assert_eq!(progress.is_some(), phase == UpdatePhase::Downloading);
                     if let Some(bar) = progress {
-                        assert!(bar.size.width > px(100.) && bar.size.height >= px(6.), "{bar:?}");
+                        assert_eq!(bar.size.width, actions.size.width);
+                        assert!(bar.size.height >= px(6.), "{bar:?}");
                         assert!(bar.bottom() <= actions.bottom());
                     }
                     let status = cx.debug_bounds("update-status").unwrap();

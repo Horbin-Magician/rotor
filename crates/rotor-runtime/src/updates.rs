@@ -78,13 +78,6 @@ impl UpdateSnapshot {
         }
     }
 
-    pub fn download_cancelled(&self) -> bool {
-        matches!(
-            self.error,
-            Some(UpdateError::Download(DownloadError::Cancelled))
-        )
-    }
-
     pub fn busy(&self) -> bool {
         matches!(
             self.phase,
@@ -99,7 +92,7 @@ pub(crate) struct UpdateService {
     runtime: Handle,
     state: Arc<Mutex<UpdateSnapshot>>,
     events: Sender<RuntimeEvent>,
-    cancellation: Mutex<CancellationToken>,
+    check_cancellation: Mutex<CancellationToken>,
     shutdown: CancellationToken,
     directory: PathBuf,
 }
@@ -130,7 +123,7 @@ impl UpdateService {
             events,
             directory,
             state: Arc::default(),
-            cancellation: Mutex::new(CancellationToken::new()),
+            check_cancellation: Mutex::new(CancellationToken::new()),
             shutdown: CancellationToken::new(),
         }
     }
@@ -138,7 +131,6 @@ impl UpdateService {
         Arc::new(lock(&self.state).clone())
     }
     fn begin(&self, phase: UpdatePhase) -> Result<CancellationToken, String> {
-        let mut cancellation = lock(&self.cancellation);
         if self.shutdown.is_cancelled() {
             return Err("Update service is stopped".into());
         }
@@ -149,13 +141,14 @@ impl UpdateService {
         if phase == UpdatePhase::Downloading && state.release.is_none() {
             return Err("Check for updates first".into());
         }
-        *cancellation = self.shutdown.child_token();
+        let cancellation = self.shutdown.child_token();
         state.phase = phase;
         state.error = None;
         state.path = None;
         state.downloaded = 0;
         state.total = None;
         if phase == UpdatePhase::Checking {
+            *lock(&self.check_cancellation) = cancellation.clone();
             state.release = None;
         }
         state.revision += 1;
@@ -167,7 +160,7 @@ impl UpdateService {
         {
             log::warn!("Update phase event dropped: event queue is full or closed");
         }
-        Ok(cancellation.clone())
+        Ok(cancellation)
     }
     pub fn check(&self) -> Result<(), String> {
         let cancelled = self.begin(UpdatePhase::Checking)?;
@@ -296,8 +289,8 @@ impl UpdateService {
         Ok(())
     }
 
-    pub fn cancel(&self) {
-        lock(&self.cancellation).cancel();
+    pub fn cancel_check(&self) {
+        lock(&self.check_cancellation).cancel();
     }
     pub fn shutdown(&self) {
         self.shutdown.cancel();
@@ -330,7 +323,6 @@ mod tests {
             snapshot.error = Some(error);
             assert_eq!(snapshot.error_code(), expected);
         }
-        assert!(snapshot.download_cancelled());
         snapshot.error = None;
         assert_eq!(snapshot.error_code(), None);
     }
@@ -343,12 +335,25 @@ mod tests {
         assert!(service.begin(UpdatePhase::Downloading).is_err());
         let token = service.begin(UpdatePhase::Checking).unwrap();
         assert!(service.begin(UpdatePhase::Checking).is_err());
-        service.cancel();
+        service.cancel_check();
         assert!(token.is_cancelled());
         // Cancellation completion precedes another operation.
         assert!(service.begin(UpdatePhase::Checking).is_err());
         publish(&service.state, |state| state.phase = UpdatePhase::Failed);
-        let token = service.begin(UpdatePhase::Checking).unwrap();
+        publish(&service.state, |state| {
+            state.release = Some(Arc::new(Release {
+                version: "99.0.0".into(),
+                notes: String::new(),
+                artifact: rotor_updater::Artifact {
+                    signature: String::new(),
+                    url: String::new(),
+                },
+                target: String::new(),
+            }));
+        });
+        let token = service.begin(UpdatePhase::Downloading).unwrap();
+        service.cancel_check();
+        assert!(!token.is_cancelled());
         publish(&service.state, |state| {
             state.phase = UpdatePhase::Installing
         });

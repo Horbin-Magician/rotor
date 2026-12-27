@@ -17,8 +17,8 @@ impl Services {
             lock(&self.startup_flags).clone(),
         )
     }
-    pub fn cancel_update(&self) {
-        self.updates.cancel();
+    pub fn cancel_update_check(&self) {
+        self.updates.cancel_check();
     }
 
     pub fn settings(&self) -> Config {

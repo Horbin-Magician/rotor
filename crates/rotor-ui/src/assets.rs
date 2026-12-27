@@ -77,6 +77,7 @@ mod tests {
     #[test]
     fn toolbar_icons_load_from_application_assets() {
         for icon in [
+            IconName::ArrowRight,
             IconName::GripVertical,
             IconName::Film,
             IconName::Mic,
