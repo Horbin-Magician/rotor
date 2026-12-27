@@ -92,6 +92,19 @@ pub fn handoff_error(path: &Path) -> Result<Option<String>> {
     Ok(value["error"].as_str().map(str::to_string))
 }
 
+fn helper_command(executable: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command.stdin(Stdio::null());
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        // launchd kills a login agent's process group on exit. The helper
+        // must survive that exit to replace the bundle and relaunch Rotor.
+        command.process_group(0);
+    }
+    command
+}
+
 /// Called by the live app on a worker. It quits only after helper preflight succeeds.
 pub fn launch_handoff(
     archive: &Path,
@@ -135,10 +148,9 @@ pub fn launch_handoff(
         .create_new(true)
         .open(root.path().join("helper.log"))
         .map_err(|e| e.to_string())?;
-    let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+    let mut child = helper_command(&std::env::current_exe().map_err(|e| e.to_string())?)
         .arg("--apply-update")
         .arg(job_path)
-        .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
         .stderr(Stdio::from(log))
         .spawn()
@@ -295,6 +307,19 @@ pub fn run_helper(job_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn helper_starts_in_its_own_process_group() {
+        let mut child = helper_command(Path::new("/bin/cat"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as libc::pid_t;
+        let group = unsafe { libc::getpgid(pid) };
+        stop(&mut child);
+        assert_eq!(group, pid);
+    }
 
     #[test]
     fn receipts_are_bounded_and_report_only_their_error_field() {
