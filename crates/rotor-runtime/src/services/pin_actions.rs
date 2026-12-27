@@ -41,94 +41,49 @@ impl Services {
             .map_err(|error| error.to_string())?
     }
 
-    pub fn restore_pins(&self) -> Result<OperationId, String> {
+    fn submit_pin(
+        &self,
+        command: impl FnOnce(OperationId) -> PinCommand,
+    ) -> Result<OperationId, String> {
         self.ensure_running()?;
         let id = next_operation();
-        self.pins.submit(PinCommand::Restore { id })?;
+        self.pins.submit(command(id))?;
         Ok(id)
     }
+
+    pub fn restore_pins(&self) -> Result<OperationId, String> {
+        self.submit_pin(|id| PinCommand::Restore { id })
+    }
+    /// The image already contains just the selection. Keep its monitor origin in image_rect.
     pub fn create_pin(
         &self,
         image: Arc<RgbaImage>,
         config: crate::ShotterConfig,
     ) -> Result<OperationId, String> {
-        self.ensure_running()?;
-        let id = next_operation();
-        self.pins.submit(PinCommand::Create { id, image, config })?;
-        Ok(id)
-    }
-    pub fn create_pin_from_capture(
-        &self,
-        image: Arc<RgbaImage>,
-        config: crate::ShotterConfig,
-    ) -> Result<OperationId, String> {
-        self.ensure_running()?;
-        let id = next_operation();
-        self.pins
-            .submit(PinCommand::CreateFromCapture { id, image, config })?;
-        Ok(id)
+        self.submit_pin(|id| PinCommand::Create { id, image, config })
     }
     pub fn update_pin(
         &self,
         pin_id: u32,
         config: crate::ShotterConfig,
     ) -> Result<OperationId, String> {
-        self.ensure_running()?;
-        let id = next_operation();
-        self.pins
-            .submit(PinCommand::Update { id, pin_id, config })?;
-        Ok(id)
+        self.submit_pin(|id| PinCommand::Update { id, pin_id, config })
     }
     pub fn delete_pin(&self, pin_id: u32) -> Result<OperationId, String> {
-        self.ensure_running()?;
-        let id = next_operation();
-        self.pins.submit(PinCommand::Delete { id, pin_id })?;
-        Ok(id)
+        self.submit_pin(|id| PinCommand::Delete { id, pin_id })
     }
-    pub fn export_pin(
-        &self,
-        pin_id: Option<u32>,
-        image: Arc<RgbaImage>,
-        config: crate::ShotterConfig,
-        target: crate::PinExportTarget,
-    ) -> Result<OperationId, String> {
-        self.ensure_running()?;
-        let id = next_operation();
-        self.pins.submit(PinCommand::Export {
-            id,
-            pin_id,
-            image,
-            config,
-            target,
-        })?;
-        Ok(id)
-    }
-
+    /// The canvas has already applied the viewport and annotations.
     pub fn export_pin_frame(
         &self,
         pin_id: Option<u32>,
         image: Arc<RgbaImage>,
         target: crate::PinExportTarget,
     ) -> Result<OperationId, String> {
-        self.ensure_running()?;
-        let id = next_operation();
-        self.pins.submit(PinCommand::ExportFrame {
+        self.submit_pin(|id| PinCommand::ExportFrame {
             id,
             pin_id,
             image,
             target,
-        })?;
-        Ok(id)
-    }
-    pub async fn flush_pins(&self) -> Result<(), String> {
-        let (sender, receiver) = oneshot::channel();
-        self.pins
-            .sender
-            .send(PinCommand::Flush(sender))
-            .await
-            .map_err(|_| "pin persistence queue is closed")?;
-        receiver
-            .await
-            .map_err(|_| "pin persistence worker stopped".into())
+        })
     }
 }

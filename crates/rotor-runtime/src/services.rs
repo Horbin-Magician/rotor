@@ -22,7 +22,7 @@ use std::{
 };
 use tokio::{
     runtime::{Builder, Runtime},
-    sync::{oneshot, Semaphore},
+    sync::Semaphore,
     task::JoinHandle,
 };
 

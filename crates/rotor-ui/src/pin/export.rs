@@ -1,4 +1,5 @@
 use super::*;
+use rotor_common::settings::SaveDestination;
 
 impl PinView {
     pub(super) fn export(
@@ -111,16 +112,10 @@ impl PinView {
         }
         self.flush(cx);
         let remember_directory = match &target {
-            PinExportTarget::File(path)
-                if self
-                    .settings
-                    .get("if_auto_change_save_path")
-                    .is_none_or(|value| value != "false") =>
-            {
-                path.parent()
-                    .and_then(|path| path.to_str())
-                    .map(str::to_owned)
-            }
+            PinExportTarget::File(path) if self.settings.remember_save_directory() => path
+                .parent()
+                .and_then(|path| path.to_str())
+                .map(str::to_owned),
             _ => None,
         };
         let copying = matches!(&target, PinExportTarget::Clipboard);
@@ -156,21 +151,13 @@ impl PinView {
             .unwrap_or_default()
             .as_millis();
         let name = format!("Rotor_{stamp}.png");
-        let configured = self
-            .settings
-            .get("save_path")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
-        if self
-            .settings
-            .get("if_ask_save_path")
-            .is_some_and(|value| value == "false")
-            && let Some(directory) = configured.as_ref()
-        {
-            self.export_frame(PinExportTarget::File(directory.join(name)), frame, cx);
-            return;
-        }
-        let directory = configured.or_else(std::env::home_dir).unwrap_or_default();
+        let directory = match self.settings.save_destination(&name) {
+            SaveDestination::File(path) => {
+                self.export_frame(PinExportTarget::File(path), frame, cx);
+                return;
+            }
+            SaveDestination::Prompt(directory) => directory,
+        };
         let receiver = cx.prompt_for_new_path(&directory, Some(&name));
         self.dialog = true;
         cx.notify();

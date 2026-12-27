@@ -219,12 +219,11 @@ fn pin_update_and_delete_follow_submission_order() {
     config.offset = (5, -8);
     let updated = services.update_pin(pin.id, config).unwrap();
     let deleted = services.delete_pin(pin.id).unwrap();
-    services.runtime().block_on(services.flush_pins()).unwrap();
     assert!(
-        matches!(events.try_recv().unwrap(), RuntimeEvent::Pin(crate::PinEvent::Updated { id, result: Ok(_), .. }) if id == updated)
+        matches!(next_event(&services, &events), RuntimeEvent::Pin(crate::PinEvent::Updated { id, result: Ok(_), .. }) if id == updated)
     );
     assert!(
-        matches!(events.try_recv().unwrap(), RuntimeEvent::Pin(crate::PinEvent::Deleted { id, result: Ok(()), .. }) if id == deleted)
+        matches!(next_event(&services, &events), RuntimeEvent::Pin(crate::PinEvent::Deleted { id, result: Ok(()), .. }) if id == deleted)
     );
     assert!(
         rotor_screenshot::pin_store::PinStore::load_from(directory.path())
@@ -251,10 +250,9 @@ fn pin_export_failure_keeps_record_and_success_removes_it() {
     let invalid = directory.path().join("directory.png");
     std::fs::create_dir(&invalid).unwrap();
     let failed = services
-        .export_pin(
+        .export_pin_frame(
             Some(pin.id),
             image.clone(),
-            pin_config(),
             crate::PinExportTarget::File(invalid),
         )
         .unwrap();
@@ -271,10 +269,9 @@ fn pin_export_failure_keeps_record_and_success_removes_it() {
     );
     let output = directory.path().join("export.png");
     let saved = services
-        .export_pin(
+        .export_pin_frame(
             Some(pin.id),
             image.clone(),
-            pin_config(),
             crate::PinExportTarget::File(output.clone()),
         )
         .unwrap();
@@ -289,34 +286,6 @@ fn pin_export_failure_keeps_record_and_success_removes_it() {
             .0
             .is_empty()
     );
-}
-
-#[test]
-fn confirmed_capture_is_cropped_and_persisted_before_shutdown() {
-    let directory = tempfile::tempdir().unwrap();
-    let (services, _events) = test_services(ConfigService::load_from(directory.path()).unwrap());
-    let image = Arc::new(RgbaImage::from_fn(4, 4, |x, y| {
-        image::Rgba([x as u8, y as u8, 42, 255])
-    }));
-    let mut config = pin_config();
-    config.monitor_size = (4, 4);
-    config.rect = (1, 1, 2, 2);
-    config.image_rect = (1, 1, 2, 2);
-    services
-        .create_pin_from_capture(image.clone(), config)
-        .unwrap();
-    services.shutdown();
-    drop(services);
-    let (pins, warnings) = rotor_screenshot::pin_store::PinStore::load_from(directory.path())
-        .unwrap()
-        .load_pins();
-    assert!(warnings.is_empty());
-    assert_eq!(pins.len(), 1);
-    assert_eq!(
-        *pins[0].image,
-        image::imageops::crop_imm(image.as_ref(), 1, 1, 2, 2).to_image()
-    );
-    assert_eq!(pins[0].config.image_rect, (1, 1, 2, 2));
 }
 
 #[test]

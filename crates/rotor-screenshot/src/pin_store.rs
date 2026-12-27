@@ -110,11 +110,6 @@ pub fn source_crop(
     Ok((x, y, w, h))
 }
 
-pub fn crop_image(image: &RgbaImage, config: &ShotterConfig) -> Result<RgbaImage, String> {
-    let (x, y, width, height) = source_crop(config, image.width(), image.height())?;
-    Ok(image::imageops::crop_imm(image, x, y, width, height).to_image())
-}
-
 pub fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     image::codecs::png::PngEncoder::new(&mut bytes)
@@ -574,26 +569,22 @@ mod tests {
         let id = store.create(&image, record.clone()).unwrap();
         let (pins, warnings) = PinStore::load_from(directory.path()).unwrap().load_pins();
         assert!(warnings.is_empty());
-        assert_eq!(crop_image(&pins[0].image, &pins[0].config).unwrap(), image);
+        assert_eq!(*pins[0].image, image);
+        assert_eq!(source_crop(&pins[0].config, 4, 3).unwrap(), (0, 0, 4, 3));
         record.rect = (101, 201, 2, 2);
         store.update(id, record.clone()).unwrap();
-        assert_eq!(
-            crop_image(&image, &record).unwrap(),
-            image::imageops::crop_imm(&image, 1, 1, 2, 2).to_image()
-        );
+        assert_eq!(source_crop(&record, 4, 3).unwrap(), (1, 1, 2, 2));
         record.image_rect = (0, 0, 1920, 1080);
         assert!(store.update(id, record).is_err());
     }
 
     #[test]
     fn full_monitor_png_uses_explicit_source_origin() {
-        let image = RgbaImage::new(4, 3);
         let mut record = config();
         record.monitor_size = (4, 3);
         record.image_rect = (0, 0, 4, 3);
         record.rect = (1, 1, 2, 2);
         assert_eq!(source_crop(&record, 4, 3).unwrap(), (1, 1, 2, 2));
-        assert_eq!(crop_image(&image, &record).unwrap().dimensions(), (2, 2));
     }
 
     #[test]

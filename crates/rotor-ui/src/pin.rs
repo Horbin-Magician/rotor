@@ -16,7 +16,6 @@ use rotor_runtime::{
     OperationId, PinEvent, PinExportTarget, RuntimeEvent, Services, ShotterConfig,
 };
 use std::{
-    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},

@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use tokio::{runtime::Runtime, sync::oneshot, task::JoinHandle};
+use tokio::{runtime::Runtime, task::JoinHandle};
 
 pub struct RestoredPins {
     pub pins: Vec<rotor_screenshot::pin_store::PinSource>,
@@ -53,18 +53,6 @@ pub(crate) enum PinCommand {
         image: Arc<RgbaImage>,
         target: PinExportTarget,
     },
-    CreateFromCapture {
-        id: OperationId,
-        image: Arc<RgbaImage>,
-        config: ShotterConfig,
-    },
-    Export {
-        id: OperationId,
-        pin_id: Option<u32>,
-        image: Arc<RgbaImage>,
-        config: ShotterConfig,
-        target: PinExportTarget,
-    },
     Restore {
         id: OperationId,
     },
@@ -82,7 +70,6 @@ pub(crate) enum PinCommand {
         id: OperationId,
         pin_id: u32,
     },
-    Flush(oneshot::Sender<()>),
     /// Test fixture: panics inside the persistence step.
     #[cfg(test)]
     Panic {
@@ -93,7 +80,7 @@ pub(crate) enum PinCommand {
 impl PinCommand {
     fn failure(&self, error: String) -> PinEvent {
         match self {
-            Self::Export { id, .. } | Self::ExportFrame { id, .. } => PinEvent::Exported {
+            Self::ExportFrame { id, .. } => PinEvent::Exported {
                 id: *id,
                 result: Err(error),
             },
@@ -101,7 +88,7 @@ impl PinCommand {
                 id: *id,
                 result: Err(error),
             },
-            Self::Create { id, .. } | Self::CreateFromCapture { id, .. } => PinEvent::Created {
+            Self::Create { id, .. } => PinEvent::Created {
                 id: *id,
                 result: Err(error),
             },
@@ -115,7 +102,6 @@ impl PinCommand {
                 pin_id: *pin_id,
                 result: Err(error),
             },
-            Self::Flush(_) => unreachable!("flush does not execute disk work"),
             #[cfg(test)]
             Self::Panic { id } => PinEvent::Restored {
                 id: *id,
@@ -164,10 +150,6 @@ async fn run(
 ) {
     let mut store = load_store(directory.clone()).await;
     while let Ok(command) = commands.recv().await {
-        if let PinCommand::Flush(reply) = command {
-            let _ = reply.send(());
-            continue;
-        }
         let failure = command.failure("Pin persistence worker failed".into());
         let task = tokio::task::spawn_blocking(move || {
             let event = execute(&mut store, command);
@@ -257,46 +239,6 @@ fn execute(store: &mut Result<PinStore, String>, command: PinCommand) -> PinEven
             id,
             result: export_frame(store, pin_id, &image, target),
         },
-        PinCommand::CreateFromCapture { id, image, config } => PinEvent::Created {
-            id,
-            result: (|| {
-                let (x, y, width, height) = config.image_rect;
-                if width == 0
-                    || height == 0
-                    || x.checked_add(width)
-                        .is_none_or(|right| right > image.width())
-                    || y.checked_add(height)
-                        .is_none_or(|bottom| bottom > image.height())
-                {
-                    return Err("Capture selection is outside the monitor image".into());
-                }
-                let cropped = Arc::new(
-                    image::imageops::crop_imm(image.as_ref(), x, y, width, height).to_image(),
-                );
-                let pin_id = store
-                    .as_mut()
-                    .map_err(|error| error.clone())?
-                    .create(&cropped, config.clone())?;
-                Ok(StoredPin {
-                    id: pin_id,
-                    config,
-                    image: cropped,
-                })
-            })(),
-        },
-        PinCommand::Export {
-            id,
-            pin_id,
-            image,
-            config,
-            target,
-        } => PinEvent::Exported {
-            id,
-            result: (|| {
-                let image = rotor_screenshot::pin_store::crop_image(&image, &config)?;
-                export_frame(store, pin_id, &image, target)
-            })(),
-        },
         PinCommand::Restore { id } => PinEvent::Restored {
             id,
             result: store.as_ref().map_err(Clone::clone).map(|store| {
@@ -337,7 +279,6 @@ fn execute(store: &mut Result<PinStore, String>, command: PinCommand) -> PinEven
                 .map_err(|error| error.clone())
                 .and_then(|store| store.delete(pin_id)),
         },
-        PinCommand::Flush(_) => unreachable!("flush is a queue barrier handled before disk work"),
         #[cfg(test)]
         PinCommand::Panic { .. } => panic!("fixture pin persistence panic"),
     }
